@@ -46,6 +46,7 @@ const ACT = {
   customAdd: () => { D.customRows.push({ label: '', value: '' }); rerenderTx(); setTimeout(() => { const l = $$('[data-crk="label"]'); l[l.length - 1]?.focus(); }, 30); },
   customDel: el => { D.customRows.splice(Number(el.dataset.v), 1); rerenderTx(); },
   scanOpen: () => { if (!D) return; D._srcHash = null; openScanner(useScan); },
+  receiptPaste: () => receiptPaste(),
   rcptView: el => viewReceipt(el.dataset.id || null),
   scanAdjust: () => { if (D?._scan) openScanner(useScan, { canvas: D._scan.src, quad: D._scan.quad, curve: D._scan.curve, userCurve: D._scan.userCurve, manual: D._scan.manual }); },
   rcptRemove: () => { if (D._thumbUrl) URL.revokeObjectURL(D._thumbUrl); D._thumbUrl = null; D.receiptBlob = null; D.receiptMeta = null; D.removeReceipt = true; D.ocr = null; D._ocrFile = null; D._ocrFlat = null; D._scan = null; D._scanJpeg = null; D._thumbBlob = null; rerenderTx(); },

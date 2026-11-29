@@ -1443,13 +1443,13 @@ function openScanner(onDone, preset) {
   el.innerHTML = `<div class="sc-top"><button class="sc-btn" data-sc="close" aria-label="Cerrar">${ic('x')}</button><div class="sc-title">Escanear factura</div><button class="sc-btn sc-auto" data-sc="auto" aria-pressed="${SC.auto}">Auto</button></div>
     <div class="sc-stage"><video playsinline muted autoplay></video><canvas class="sc-ov"></canvas><div class="sc-msg" role="status">Abriendo la cámara…</div></div>
     <div class="sc-hint">Pon la tirilla estirada sobre una superficie oscura. ${SC.auto ? 'Se toma sola cuando la detecta quieta.' : 'Toca el botón para tomarla.'}</div>
-    <div class="sc-bar"><label class="sc-side">${ic('upload')}<span>Galería</span><input type="file" accept="image/*" class="sr-only" data-sc-file></label>
+    <div class="sc-bar"><div class="sc-sides"><label class="sc-side">${ic('upload')}<span>Galería</span><input type="file" accept="image/*" class="sr-only" data-sc-file></label><button type="button" class="sc-side sc-paste" data-sc="paste" aria-label="Pegar una captura de pantalla">${ic('paste')}<span>Pegar</span></button></div>
       <button class="sc-shutter" data-sc="shot" aria-label="Tomar foto"><span></span></button><label class="sc-side">${ic('camera')}<span>Foto HD</span><input type="file" accept="image/*" capture="environment" class="sr-only" data-sc-file></label></div>`;
   startCamera();
 }
 async function startCamera() {
   const v = $('video', SC.el), msg = $('.sc-msg', SC.el);
-  if (!navigator.mediaDevices?.getUserMedia) { msg.innerHTML = 'Este navegador no permite usar la cámara aquí.<br>Usa <b>Galería</b>.'; return; }
+  if (!navigator.mediaDevices?.getUserMedia) { msg.innerHTML = 'Este navegador no permite usar la cámara aquí.<br>Usa <b>Galería</b> o <b>Pegar</b>.'; return; }
   try {
     SC.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 4032 }, height: { ideal: 3024 } }, audio: false });
     try { const tr = SC.stream.getVideoTracks()[0], cap = tr.getCapabilities ? tr.getCapabilities() : {}; if (cap.focusMode && cap.focusMode.includes('continuous')) await tr.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) { /* */ }
@@ -1458,7 +1458,7 @@ async function startCamera() {
     msg.textContent = 'Buscando la factura…';
     SC.timer = setInterval(scanTick, 200);
   } catch (e) {
-    msg.innerHTML = (IN_FRAME ? 'La vista previa de Claude no permite la cámara.' : e.name === 'NotAllowedError' ? 'Permiso de cámara denegado. Actívalo en Ajustes del iPhone → Safari → Cámara.' : 'No se pudo abrir la cámara.') + '<br>Usa <b>Galería</b>.';
+    msg.innerHTML = (IN_FRAME ? 'La vista previa de Claude no permite la cámara.' : e.name === 'NotAllowedError' ? 'Permiso de cámara denegado. Actívalo en Ajustes del iPhone → Safari → Cámara.' : 'No se pudo abrir la cámara.') + '<br>Usa <b>Galería</b> o <b>Pegar</b>.';
   }
 }
 function stopCamera() { clearInterval(SC.timer); SC.timer = null; if (SC.stream) SC.stream.getTracks().forEach(t => t.stop()); SC.stream = null; }
@@ -2038,6 +2038,7 @@ document.addEventListener('click', e => {
   if (a === 'close') closeScanner();
   if (a === 'auto') { SC.auto = !SC.auto; S.settings.scanAuto = SC.auto; save(); b.setAttribute('aria-pressed', String(SC.auto)); SC.stable = 0; const h = $('.sc-hint', SC.el); if (h) h.textContent = 'Pon la tirilla estirada sobre una superficie oscura. ' + (SC.auto ? 'Se toma sola cuando la detecta quieta.' : 'Toca el botón para tomarla.'); }
   if (a === 'shot') scanShot(SC.last);
+  if (a === 'paste' && typeof receiptPaste === 'function') receiptPaste();
   if (a === 'retake') { const cb = SC.onDone; openScanner(cb); }
   if (a === 'rotate') { SC.det = null; SC.autoQuad = null; SC.autoInit = null; const r = scanRotate(SC.src, SC.quad, SC.curve); SC.src = r.canvas; SC.quad = r.quad; SC.curve = r.curve; if (SC.manual) scanSetRect(sQuadBox(SC.quad)); drawEditor(); }
   if (a === 'manual') scanToggleManual();

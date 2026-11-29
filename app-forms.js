@@ -161,10 +161,11 @@ function receiptBlock() {
     ${has ? `<div class="rcpt-prev">${isPdf && !scanned && !d._thumbUrl ? `<span class="ico">${ic('doc')}</span>` : `<button type="button" class="rcpt-open" data-act="rcptView" aria-label="Ver cómo quedó la factura"><img id="rcptThumb" alt="Factura" ${d._thumbUrl ? `src="${d._thumbUrl}"` : ''}></button>`}<div class="grow" style="min-width:0"><div class="t" style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(meta.name || 'Factura')}</div>
       <div class="small muted">${esc(sub)}${meta.size ? ' · ' + Math.round(meta.size / 1024) + ' KB' : ''}</div>
       <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">${d._scan ? `<button type="button" class="btn" data-act="scanAdjust" ${mini}>Ajustar recorte</button>` : ''}${d._ocrFile ? `<button type="button" class="btn" data-act="ocrRerun" ${mini}>Volver a leer</button>` : ''}<button type="button" class="btn" data-act="rcptRemove" ${mini}>Quitar</button></div></div></div>` : ''}
-    <div class="grid2"><button type="button" class="btn primary" data-act="scanOpen">${ic('camera', 'sm')} Escanear</button>
+    <div class="rcpt-btns"><button type="button" class="btn primary" data-act="scanOpen">${ic('camera', 'sm')} Escanear</button>
+      <button type="button" class="btn" data-act="receiptPaste" aria-label="Pegar una captura de pantalla">${ic('paste', 'sm')} Pegar</button>
       <label class="btn" style="cursor:pointer">${ic('clip', 'sm')} Adjuntar<input type="file" accept="image/jpeg,image/png,image/heic,image/heif,application/pdf" data-act-change="receiptPick" class="sr-only"></label></div>
     <div id="ocrStatus" class="ocr-status" ${d.ocr ? '' : 'hidden'}>${ocrStatusHTML()}</div>
-    ${d.ocr ? '' : `<p class="hint">${d.type === 'expense' ? 'Escanear abre la cámara: recorta la factura sola, la limpia (fondo blanco, sin dedos ni dobleces), la guarda en PDF y llena ítems, impuestos, propina, descuento y envío. Todo en tu teléfono.' : 'Se guarda en PDF en este dispositivo.'}${typeof driveReady === 'function' && driveReady() ? ' Al guardar, se copia a tu Google Drive.' : ''}</p>`}</div>`;
+    ${d.ocr ? '' : `<p class="hint">${d.type === 'expense' ? 'Escanear abre la cámara: recorta la factura sola, la limpia (fondo blanco, sin dedos ni dobleces), la guarda en PDF y llena ítems, impuestos, propina, descuento y envío. Pegar usa una captura de pantalla copiada, sin guardarla en Fotos. Todo en tu teléfono.' : 'Se guarda en PDF en este dispositivo.'}${typeof driveReady === 'function' && driveReady() ? ' Al guardar, se copia a tu Google Drive.' : ''}</p>`}</div>`;
 }
 // Abre el visor: con la factura del formulario (D) o con la guardada de un movimiento (id)
 async function viewReceipt(id) {
@@ -580,6 +581,58 @@ async function txSave() {
   if (loan) { toast(`Abono de ${personName(loan.personId)} guardado`, 'Deshacer', () => { const t = txById(tx.id); if (t) { S.transactions = S.transactions.filter(x => x.id !== tx.id); loan.payments = loan.payments.filter(p => p.txId !== tx.id); Store.del('rcpt:' + tx.id); Store.del('rcptthumb:' + tx.id); save(); render(); } }); return; }
   toast(isNew ? `${TYPES[tx.type]} guardado` : 'Cambios guardados', isNew ? 'Deshacer' : null, () => { const t = txById(tx.id); if (t) { t.deletedAt = new Date().toISOString(); save(); render(); } });
 }
+/* ---------- Pegar una captura de pantalla (sin guardarla en Fotos) ---------- */
+function clipImage(dt) {
+  if (!dt) return null;
+  for (const f of Array.from(dt.files || [])) if (/^image\//.test(f.type)) return f;
+  for (const it of Array.from(dt.items || [])) if (it.kind === 'file' && /^image\//.test(it.type)) { const f = it.getAsFile(); if (f) return f; }
+  return null;
+}
+// Botón "Pegar": lee la imagen del portapapeles (en iPhone aparece la burbuja "Pegar"); si no se puede, abre un recuadro para pegar a mano
+async function receiptPaste() {
+  if (!D) return;
+  if (navigator.clipboard && navigator.clipboard.read) {
+    try {
+      for (const it of await navigator.clipboard.read()) {
+        const t = it.types.find(x => /^image\//.test(x));
+        if (t) { await receiptPasteBlob(await it.getType(t)); return; }
+      }
+      toast('No hay una imagen copiada. Toma la captura, toca la miniatura, Listo → "Copiar y eliminar", y vuelve a tocar Pegar.', null, null, 8000);
+      return;
+    } catch (e) { /* sin permiso o sin soporte: recuadro para pegar a mano */ }
+  }
+  pasteImageSheet();
+}
+function pasteImageSheet() {
+  if (SC.el) closeScanner(); // el recuadro es una hoja: quedaría debajo del escáner
+  openSheet({ id: 'pasteImg', title: 'Pegar captura', body: `<p class="hint" style="margin-top:0">Mantén presionado el recuadro y toca <b>Pegar</b>.</p>
+    <div class="paste-box" id="pasteBox" contenteditable="true" role="textbox" aria-label="Recuadro para pegar la imagen" inputmode="none" spellcheck="false">${ic('paste')}<span>Mantén presionado aquí</span></div>
+    <p class="hint">Para copiar una captura sin guardarla: tómala, toca la miniatura, luego Listo → "Copiar y eliminar".</p>` });
+  setTimeout(() => { const b = $('#pasteBox'); if (b) b.focus(); }, 60);
+}
+async function receiptPasteBlob(blob) {
+  if (!D || !blob) return;
+  if (blob.size > 20 * 1024 * 1024) { toast('La imagen supera 20 MB.'); return; }
+  let cv;
+  try { cv = await imageFileToCanvas(blob, 4200); } catch (e) { toast('No se pudo abrir la imagen pegada.'); return; }
+  if (topSheet()?.id === 'pasteImg') await closeSheet(true);
+  const srcHash = await blobHash(blob);
+  const dup = S.transactions.find(t => t.receipt?.hash === srcHash && t.id !== D.id && !t.deletedAt);
+  if (dup && !(await confirmDialog(`Esta imagen ya está adjunta a "${txTitle(dup)}" (${fdShort(dup.date)}). ¿Usarla de todos modos?`, { title: 'Posible duplicado', confirmText: 'Usar' }))) return;
+  D._srcHash = srcHash;
+  // Una captura de pantalla no tiene bordes de papel: empieza con el rectángulo para ajustarlo a mano
+  if (SC.el) { stopCamera(); scanEditor(cv, null, null, false, true); }
+  else openScanner(useScan, { canvas: cv, manual: true });
+}
+document.addEventListener('paste', e => {
+  const f = clipImage(e.clipboardData), t = e.target instanceof Element ? e.target : null;
+  if (t && t.closest('#pasteBox')) { e.preventDefault(); if (f) receiptPasteBlob(f); else toast('Eso no es una imagen. Copia la captura y vuelve a intentarlo.'); return; }
+  // Pegar una imagen con el formulario o el escáner abiertos (p. ej. Cmd+V en un computador)
+  if (!f || !D || (!SC.el && topSheet()?.id !== 'tx')) return;
+  if (t && t.matches('input, textarea') && Array.from(e.clipboardData.types || []).includes('text/plain')) return;
+  e.preventDefault(); receiptPasteBlob(f);
+});
+document.addEventListener('input', e => { if (e.target.id === 'pasteBox') e.target.innerHTML = `${ic('paste')}<span>Mantén presionado aquí</span>`; });
 async function receiptPick(input) {
   const f = input.files && input.files[0]; input.value = '';
   if (!f || !D) return;
