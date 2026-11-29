@@ -35,6 +35,7 @@ const ACT = {
     t.status = 'confirmed'; t.updatedAt = new Date().toISOString(); audit('transaction.confirmed', 'transaction', t.id, `Confirmado: ${txTitle(t)} ${C.formatMoney(t.amount)}`); save(); await closeSheet(true); render(); toast('Movimiento confirmado'); },
   txSave: () => txSave(),
   dtype: el => { D.type = el.dataset.v; D.categoryId = ''; D.subcategoryId = ''; D.loanMode = false; D.loanId = ''; if (D.type !== 'expense') D.splitOn = false; rerenderTx(); },
+  instInt: el => { D.instInt = el.dataset.v; rerenderTx(); if (D.instInt === 'yes') setTimeout(() => $('#instRate')?.focus(), 30); },
   dset: el => { const k = el.dataset.k; D[k] = el.dataset.v; if (D.ocrFilled) delete D.ocrFilled[k]; if (k === 'type' && el.dataset.v !== 'income') { D.loanMode = false; D.loanId = ''; } if (k === 'accountId' && D.toAccountId === D.accountId) D.toAccountId = ''; rerenderTx(); },
   dcat: el => { const v = el.dataset.v; D.loanMode = false; D.loanId = ''; D.categoryId = D.categoryId === v ? '' : v; D.subcategoryId = ''; const c = catById(D.categoryId); if (c?.defaultNature) D.nature = c.defaultNature; rerenderTx(); },
   dmore: () => { D.more = !D.more; rerenderTx(); },
@@ -808,6 +809,7 @@ function migrate(st) {
   if (!out.driveFiles || typeof out.driveFiles !== 'object' || Array.isArray(out.driveFiles)) out.driveFiles = {};
   if (out.schema < 7) out.schema = 7; // v1.33: facturas en Google Drive (S.settings.drive y S.driveFiles)
   if (out.schema < 8) out.schema = 8; // v1.37: vigencia de presupuestos (fromMonth/untilMonth; sin ellos aplica siempre, como antes)
+  if (out.schema < 9) out.schema = 9; // v1.41: intereses en compras a cuotas (installments.interestBp mensual, rateText, rateBasis)
   return out;
 }
 async function purgeTrash() {

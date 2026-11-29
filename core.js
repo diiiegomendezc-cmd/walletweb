@@ -210,17 +210,38 @@
     if (!tx.split || !tx.split.parts || !isActive(tx)) return [];
     return tx.split.parts.filter(p => !p.gift && (p.amount - (p.collected || 0)) > 0).map(p => ({ ...p, pending: p.amount - (p.collected || 0), txId: tx.id }));
   }
-  // Impacto de gasto personal en un mes. mode: 'purchase' (todo en la fecha de compra) | 'installment' (cada cuota en su mes)
+  // Plan de una compra a cuotas con cuota fija (como las tarjetas de crédito en Colombia): rateBp = tasa mensual en
+  // centésimas de punto (190 = 1,9 % M.V.). Cada cuota: interés sobre el saldo + capital; la última cierra el saldo.
+  // Sin interés: partes iguales (el residuo en las primeras).
+  function installmentPlan(amount, n, rateBp) {
+    n = Math.max(1, Math.round(n || 1));
+    const i = (rateBp || 0) / 10000;
+    if (!(i > 0)) return splitEven(amount, n).map(c => ({ capital: c, interest: 0, amount: c }));
+    const q = Math.round(amount * i / (1 - Math.pow(1 + i, -n)));
+    const out = []; let bal = amount;
+    for (let k = 0; k < n; k++) {
+      const interest = Math.round(bal * i), capital = k === n - 1 ? bal : Math.min(bal, q - interest);
+      bal -= capital; out.push({ capital, interest, amount: capital + interest });
+    }
+    return out;
+  }
+  // Tasa efectiva anual (%) → mensual en centésimas de punto, y al revés
+  function eaToMonthlyBp(ea) { return Math.round((Math.pow(1 + ea / 100, 1 / 12) - 1) * 1000000) / 100; }
+  function monthlyBpToEa(bp) { return Math.round((Math.pow(1 + bp / 10000, 12) - 1) * 10000) / 100; }
+  function txInstallmentPlan(tx) { return installmentPlan(personalAmount(tx), tx.installments.n, tx.installments.interestBp || 0); }
+  // Impacto de gasto personal en un mes. mode: 'purchase' (todo en la fecha de compra) | 'installment' (cada cuota en su mes).
+  // Con intereses, cada mes cuenta la cuota completa (capital + interés); en modo compra, el total con intereses.
   function expenseInMonth(tx, key, mode) {
     if (tx.type !== 'expense' || !isActive(tx)) return 0;
-    const personal = personalAmount(tx);
-    if (mode === 'installment' && tx.installments && tx.installments.n > 1) {
-      const first = tx.installments.firstMonth || monthKey(tx.date);
+    const personal = personalAmount(tx), inst = tx.installments && tx.installments.n > 1 ? tx.installments : null;
+    if (mode === 'installment' && inst) {
+      const first = inst.firstMonth || monthKey(tx.date);
       const k = monthDiff(first, key);
-      if (k < 0 || k >= tx.installments.n) return 0;
-      return splitEven(personal, tx.installments.n)[k];
+      if (k < 0 || k >= inst.n) return 0;
+      return txInstallmentPlan(tx)[k].amount;
     }
-    return monthKey(tx.date) === key ? personal : 0;
+    if (monthKey(tx.date) !== key) return 0;
+    return inst && inst.interestBp > 0 ? sum(txInstallmentPlan(tx).map(c => c.amount)) : personal;
   }
   // Ingreso económico del mes: ingresos + intereses cobrados. Los abonos de capital y cobros de gastos compartidos NO son ingreso.
   function incomeInMonth(tx, key) {
@@ -232,10 +253,10 @@
   function installmentStatus(tx, todayKey) {
     if (!tx.installments || tx.installments.n < 2) return null;
     const n = tx.installments.n, first = tx.installments.firstMonth || monthKey(tx.date);
-    const parts_ = splitEven(tx.amount, n);
+    const plan = installmentPlan(tx.amount, n, tx.installments.interestBp || 0), total = sum(plan.map(c => c.amount));
     const elapsed = Math.max(0, Math.min(n, monthDiff(first, todayKey) + 1));
-    const paid = sum(parts_.slice(0, elapsed));
-    return { n, value: parts_[0], paidCount: elapsed, pendingCount: n - elapsed, pendingAmount: tx.amount - paid };
+    const paid = sum(plan.slice(0, elapsed).map(c => c.amount));
+    return { n, value: plan[0].amount, paidCount: elapsed, pendingCount: n - elapsed, pendingAmount: total - paid, interest: total - tx.amount, total, rateBp: tx.installments.interestBp || 0 };
   }
 
   // Reparte un importe entre varias personas etiquetadas (partes iguales, residuo a las primeras). Para "¿en quién gasto más?".
@@ -1280,7 +1301,7 @@ function papelera(p) {
     TZ, formatMoney, isMoney, evalAmount, parseNumberToken, splitEven, sum, mulDivRound,
     setCurrency, CUR, CUR_SYMBOLS, todayISO, nowTime, addDays, diffDays, dow, daysInMonth, monthKey, addMonthsKey, monthDiff, addMonthsISO, monthLabel, MONTHS, iso, parts,
     easter, holidaysCO, holidayName, isBusinessDay, prevBusinessDay, nextBusinessDay, occurrences,
-    attributeToPeople, txEffects, isActive, accountBalance, personalAmount, receivableParts, expenseInMonth, incomeInMonth, installmentStatus,
+    attributeToPeople, txEffects, isActive, accountBalance, personalAmount, receivableParts, expenseInMonth, incomeInMonth, installmentStatus, installmentPlan, eaToMonthlyBp, monthlyBpToEa,
     loanTotalInterest, loanSchedule, loanSummary, allocatePayment, reallocatePayments,
     budgetBase, budgetStatus, budgetActive, budgetUntil, budgetDuration, txMatchesScope, goalSummary, wishPlan, wishMonthly,
     duplicateScore, parsePastedText, parseReceiptText, receiptLinesFromWords, mergeReceiptReads, parseAmountToken, matchMerchant, editDistance, csvSafe, toCSV, parseCSV, parseDateFlexible,

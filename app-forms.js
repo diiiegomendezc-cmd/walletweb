@@ -3,19 +3,19 @@
 
 /* ================= Nuevo / editar movimiento ================= */
 let D = null; // borrador activo
-const DRAFT_KEYS = ['id', 'items', 'rows', 'customRows', 'people', 'type', 'amountText', 'accountId', 'toAccountId', 'categoryId', 'subcategoryId', 'nature', 'merchant', 'date', 'time', 'note', 'tagsText', 'status', 'source', 'splitOn', 'splitMode', 'splitPeople', 'gifts', 'customParts', 'instN', 'firstMonth', 'tip', 'tax', 'discount', 'shipping', 'location', 'mapsUrl', 'productUrl', 'paymentMethod', 'reference'];
+const DRAFT_KEYS = ['id', 'items', 'rows', 'customRows', 'people', 'type', 'amountText', 'accountId', 'toAccountId', 'categoryId', 'subcategoryId', 'nature', 'merchant', 'date', 'time', 'note', 'tagsText', 'status', 'source', 'splitOn', 'splitMode', 'splitPeople', 'gifts', 'customParts', 'instN', 'firstMonth', 'instInt', 'instRate', 'instBasis', 'tip', 'tax', 'discount', 'shipping', 'location', 'mapsUrl', 'productUrl', 'paymentMethod', 'reference'];
 const stripD = d => Object.fromEntries(DRAFT_KEYS.map(k => [k, d[k]]));
 function newDraft(over) {
   const lastExp = S.transactions.filter(t => !t.deletedAt && t.type === 'expense').sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || '')).pop();
   const accs = activeAccounts();
   return Object.assign({ id: null, type: 'expense', amountText: '', accountId: (lastExp && accById(lastExp.accountId) && !accById(lastExp.accountId).archived ? lastExp.accountId : accs[0]?.id) || '', toAccountId: '', categoryId: '', subcategoryId: '', nature: '',
     merchant: '', date: today(), time: C.nowTime(), note: '', tagsText: '', status: 'confirmed', source: 'manual', more: false, splitOn: false, splitMode: 'equal', splitPeople: [], gifts: {}, customParts: {},
-    items: [{ name: '', qty: '', unit: '' }], rows: ['tax', 'discount', 'tip', 'shipping'], customRows: [], people: [], newSubOpen: false, newPersonOpen: false, instN: 1, firstMonth: C.addMonthsKey(thisMonth(), 1), tip: '', tax: '', discount: '', shipping: '', location: '', mapsUrl: '', productUrl: '', paymentMethod: '', reference: '', receiptBlob: null, receiptMeta: null }, over || {});
+    items: [{ name: '', qty: '', unit: '' }], rows: ['tax', 'discount', 'tip', 'shipping'], customRows: [], people: [], newSubOpen: false, newPersonOpen: false, instN: 1, firstMonth: C.addMonthsKey(thisMonth(), 1), instInt: 'none', instRate: '', instBasis: 'mv', tip: '', tax: '', discount: '', shipping: '', location: '', mapsUrl: '', productUrl: '', paymentMethod: '', reference: '', receiptBlob: null, receiptMeta: null }, over || {});
 }
 function draftFromTx(t) {
   const d = newDraft({ id: t.id, type: t.type, amountText: String(t.amount), accountId: t.accountId, toAccountId: t.toAccountId || '', categoryId: t.categoryId || '', subcategoryId: t.subcategoryId || '', nature: t.nature || '',
     merchant: t.merchant || '', date: t.date, time: t.time || '', note: t.note || '', tagsText: (t.tags || []).join(', '), status: t.status, source: t.source || 'manual',
-    instN: t.installments?.n || 1, firstMonth: t.installments?.firstMonth || C.addMonthsKey(C.monthKey(t.date), 1), tip: t.extras?.tip ? String(t.extras.tip) : '', tax: t.extras?.tax ? String(t.extras.tax) : '',
+    instN: t.installments?.n || 1, firstMonth: t.installments?.firstMonth || C.addMonthsKey(C.monthKey(t.date), 1), instInt: t.installments?.interestBp > 0 ? 'yes' : 'none', instRate: t.installments?.rateText || (t.installments?.interestBp > 0 ? String(t.installments.interestBp / 100).replace('.', ',') : ''), instBasis: t.installments?.rateBasis || 'mv', tip: t.extras?.tip ? String(t.extras.tip) : '', tax: t.extras?.tax ? String(t.extras.tax) : '',
     discount: t.extras?.discount ? String(t.extras.discount) : '', shipping: t.extras?.shipping ? String(t.extras.shipping) : '', location: t.location || '', mapsUrl: t.type === 'expense' ? (t.mapsUrl || t.productUrl || '') : (t.mapsUrl || ''), productUrl: t.type === 'expense' ? (t.mapsUrl && t.productUrl ? t.productUrl : '') : (t.productUrl || ''), paymentMethod: t.paymentMethod || '', reference: t.reference || '' });
   d.people = (t.people || []).slice();
   d.customRows = (t.extras?.custom || []).map(c => ({ label: c.label, value: String(c.amount) }));
@@ -362,8 +362,19 @@ function subPicker(cat) {
     ${d.newSubOpen ? `<div style="display:flex;gap:8px;margin-top:4px"><input id="newSubName" class="input" placeholder="Nueva subcategoría en ${esc(cat.name)}" autocomplete="off" maxlength="40" style="min-height:44px"><button type="button" class="btn primary" data-act="subAdd" style="min-height:44px">Agregar</button><button type="button" class="btn" data-act="subCancel" aria-label="Cancelar" style="min-height:44px">${ic('x', 'sm')}</button></div>` : ''}`;
 }
 function instField() {
-  const d = D;
-  return `<div class="field"><label for="instN">Cuotas</label><div class="grid2"><select id="instN" class="input" data-f="instN" data-rerender>${optionList([1, 2, 3, 4, 5, 6, 9, 10, 12, 18, 24, 36].map(n => [String(n), n === 1 ? '1 (contado)' : n + ' cuotas']), String(d.instN))}</select>${Number(d.instN) > 1 ? `<input type="month" class="input" data-f="firstMonth" value="${esc(d.firstMonth)}" aria-label="Mes de la primera cuota">` : ''}</div>${Number(d.instN) > 1 ? `<p class="hint" id="instPrev"></p>` : ''}</div>`;
+  const d = D, on = Number(d.instN) > 1;
+  return `<div class="field"><label for="instN">Cuotas</label><div class="grid2"><select id="instN" class="input" data-f="instN" data-rerender>${optionList([1, 2, 3, 4, 5, 6, 9, 10, 12, 18, 24, 36].map(n => [String(n), n === 1 ? '1 (contado)' : n + ' cuotas']), String(d.instN))}</select>${on ? `<input type="month" class="input" data-f="firstMonth" data-rerender value="${esc(d.firstMonth)}" aria-label="Mes de la primera cuota">` : ''}</div>
+    ${on ? `<div class="inst-int"><span class="lbl small">Intereses</span>${seg('Intereses', [['none', 'Sin interés'], ['yes', 'Con interés']], d.instInt === 'yes' ? 'yes' : 'none', 'instInt')}
+      ${d.instInt === 'yes' ? `<div class="grid2" style="margin-top:8px"><input id="instRate" class="input" inputmode="decimal" data-f="instRate" value="${esc(d.instRate)}" placeholder="Tasa, ej. 1,9" aria-label="Tasa de interés (%)" autocomplete="off"><select class="input" data-f="instBasis" data-rerender aria-label="Tipo de tasa">${optionList([['mv', '% mensual (M.V.)'], ['ea', '% anual (E.A.)']], d.instBasis || 'mv')}</select></div>` : ''}</div>
+    <p class="hint" id="instPrev"></p>` : ''}</div>`;
+}
+// Tasa del formulario → mensual en centésimas de punto (0 sin interés; null si no es válida)
+function instRateBp(d) {
+  if (d.instInt !== 'yes') return 0;
+  const v = C.parseNumberToken(String(d.instRate || '').replace('%', '').trim());
+  if (!(v > 0)) return null;
+  if (d.instBasis === 'ea') return v > 300 ? null : C.eaToMonthlyBp(v);
+  return v > 15 ? null : Math.round(v * 100 * 100) / 100;
 }
 function refDuplicate(ref, selfId) {
   const r = String(ref || '').trim().toLowerCase();
@@ -434,7 +445,14 @@ function updateTxLive() {
   const rh = $('#refHint');
   if (rh) { const dup = refDuplicate(D.reference, D.id); rh.innerHTML = dup ? `<span class="neg">Esta referencia ya está en: ${esc(txTitle(dup))} · ${esc(fdShort(dup.date))} · ${esc(C.formatMoney(dup.amount))}</span>` : ''; rh.hidden = !dup; }
   const ip = $('#instPrev');
-  if (ip && amount) { const p = C.splitEven(amount, Number(D.instN)); ip.textContent = `${D.instN} cuotas de ${C.formatMoney(p[0])} desde ${C.monthLabel(D.firstMonth)}. Sin interés (ajústalo en notas si aplica).`; }
+  if (ip && amount) {
+    const bp = instRateBp(D), n = Number(D.instN);
+    if (bp === null) ip.textContent = 'Escribe la tasa de interés (por ejemplo 1,9 mensual o 25 anual).';
+    else {
+      const plan = C.installmentPlan(amount, n, bp), tot = C.sum(plan.map(c => c.amount)), pct = v => v.toLocaleString('es-CO', { maximumFractionDigits: 2 }) + ' %';
+      ip.textContent = `${n} cuotas de ${C.formatMoney(plan[0].amount)} desde ${C.monthLabel(D.firstMonth).toLowerCase()}.` + (bp ? ` Intereses: ${C.formatMoney(tot - amount)} (${pct(bp / 100)} mensual = ${pct(C.monthlyBpToEa(bp))} anual). Total a pagar: ${C.formatMoney(tot)}.` : ' Sin interés.') + (S.settings.budgetMode === 'installment' ? ' Cada mes el presupuesto descuenta solo la cuota.' : ' Tus presupuestos cuentan todo en la fecha de compra (cámbialo en Ajustes).');
+    }
+  }
 }
 // Acepta enlaces de Google Maps: google.com/maps, maps.google.*, maps.app.goo.gl y goo.gl/maps
 function isMapsUrl(u) {
@@ -512,7 +530,9 @@ async function txSave() {
     split.parts.forEach(p => { const old = prevParts.find(x => x.personId === p.personId); p.collected = old?.collected || 0; if (p.collected > p.amount) p.collected = p.amount; });
     tx.split = split;
   } else tx.split = null;
-  tx.installments = d.type === 'expense' && Number(d.instN) > 1 ? { n: Number(d.instN), firstMonth: d.firstMonth, interestBp: 0 } : null;
+  const instBp = d.type === 'expense' && Number(d.instN) > 1 ? instRateBp(d) : 0;
+  if (instBp === null) { $('#instRate')?.focus(); return err('Revisa la tasa de interés de las cuotas.'); }
+  tx.installments = d.type === 'expense' && Number(d.instN) > 1 ? Object.assign({ n: Number(d.instN), firstMonth: /^\d{4}-\d{2}$/.test(d.firstMonth) ? d.firstMonth : C.addMonthsKey(C.monthKey(tx.date), 1), interestBp: instBp }, instBp ? { rateText: String(d.instRate).trim().slice(0, 12), rateBasis: d.instBasis === 'ea' ? 'ea' : 'mv' } : {}) : null;
   if (prevTx && LINKED_TX.has(prevTx.type)) {
     Object.assign(tx, { type: prevTx.type, status: prevTx.status, categoryId: prevTx.categoryId || null, subcategoryId: prevTx.subcategoryId || null, nature: null, items: [], split: null, installments: null });
     const le = linkedEdit(prevTx, tx);
@@ -646,7 +666,7 @@ function txDetail(id) {
     </dl>${t.items?.length ? `<div class="db-h" style="padding:16px 0 6px">Ítems</div><table class="sched it-view"><thead><tr><th>Ítem</th><th>Nombre</th><th>Cant.</th><th>P. unit.</th><th>Total</th></tr></thead><tbody>${t.items.map((it, i) => `<tr><td>${i + 1}</td><td style="text-align:left">${esc(it.name)}</td><td>${it.qty}</td><td class="amt">${esc(C.formatMoney(it.unitPrice))}</td><td class="amt">${esc(C.formatMoney(it.total))}</td></tr>`).join('')}</tbody><tfoot><tr><td colspan="4" style="text-align:left;font-weight:650">Suma</td><td class="amt" style="font-weight:650">${esc(C.formatMoney(C.sum(t.items.map(x => x.total))))}</td></tr></tfoot></table>` : ''}${t.note ? `<div class="db-h" style="padding:14px 0 4px">${t.type === 'expense' ? 'Comentarios adicionales' : 'Notas'}</div><p style="margin:0;white-space:pre-wrap">${esc(t.note)}</p>` : ''}</div>
     ${sp ? `<div class="card"><b>Gasto compartido</b><dl class="kv" style="margin-top:8px"><dt>Salida total</dt><dd>${money(t.amount)}</dd><dt>Tu gasto</dt><dd>${money(C.personalAmount(t))}</dd><dt>Por cobrar</dt><dd>${money(C.sum(C.receivableParts(t).map(r => r.pending)))}</dd></dl>
       <div style="margin-top:10px">${sp.parts.map(p => `<div class="row-item" style="padding:8px 0"><span class="grow"><span class="t">${esc(personName(p.personId))}</span><span class="s">${p.gift ? 'Regalo / asumido' : (p.collected || 0) >= p.amount ? 'Cobrado' : (p.collected ? 'Cobrado ' + esc(C.formatMoney(p.collected)) : 'Pendiente')}</span></span><span class="r">${money(p.amount)}</span>${!p.gift && (p.collected || 0) < p.amount && C.isActive(t) ? `<button class="btn" style="min-height:38px;padding:6px 12px" data-act="collectForm" data-id="${t.id}" data-v="${p.personId}">Cobrar</button>` : ''}</div>`).join('')}</div></div>` : ''}
-    ${inst ? `<div class="card"><b>Compra a cuotas</b><dl class="kv" style="margin-top:8px"><dt>Cuotas</dt><dd>${inst.n} de ${money(inst.value)}</dd><dt>Cuotas causadas</dt><dd>${inst.paidCount}</dd><dt>Pendientes</dt><dd>${inst.pendingCount} · ${money(inst.pendingAmount)}</dd><dt>Primera cuota</dt><dd>${esc(C.monthLabel(t.installments.firstMonth))}</dd></dl></div>` : ''}
+    ${inst ? `<div class="card"><b>Compra a cuotas</b><dl class="kv" style="margin-top:8px"><dt>Cuotas</dt><dd>${inst.n} de ${money(inst.value)}</dd>${inst.rateBp ? `<dt>Tasa</dt><dd>${esc((inst.rateBp / 100).toLocaleString('es-CO', { maximumFractionDigits: 2 }))} % mensual · ${esc(C.monthlyBpToEa(inst.rateBp).toLocaleString('es-CO', { maximumFractionDigits: 2 }))} % anual</dd><dt>Intereses</dt><dd>${money(inst.interest)}</dd><dt>Total a pagar</dt><dd>${money(inst.total)}</dd>` : '<dt>Intereses</dt><dd>Sin interés</dd>'}<dt>Cuotas causadas</dt><dd>${inst.paidCount}</dd><dt>Pendientes</dt><dd>${inst.pendingCount} · ${money(inst.pendingAmount)}</dd><dt>Primera cuota</dt><dd>${esc(C.monthLabel(t.installments.firstMonth))}</dd></dl></div>` : ''}
     ${t.receipt ? `<div class="card"><b>Comprobante</b> ${typeof driveReceiptPill === 'function' ? driveReceiptPill(t) : '<span class="pill">En este dispositivo</span>'}<div id="rcptView" style="margin-top:10px" class="muted small">Cargando…</div>${typeof driveReceiptLink === 'function' ? driveReceiptLink(t) : ''}</div>` : ''}`,
     footer: `${t.status !== 'confirmed' ? `<button class="btn primary" data-act="txConfirm" data-id="${t.id}">${ic('check', 'sm')} Confirmar</button>` : ''}
       ${['expense', 'income', 'transfer', 'adjust'].includes(t.type) ? `<button class="btn" data-act="txEdit" data-id="${t.id}">${ic('edit', 'sm')} Editar</button><button class="btn" data-act="txDup" data-id="${t.id}" aria-label="Duplicar">${ic('copy', 'sm')}</button>` : LINKED_TX.has(t.type) ? `<button class="btn" data-act="txEdit" data-id="${t.id}">${ic('edit', 'sm')} Editar</button>` : ''}

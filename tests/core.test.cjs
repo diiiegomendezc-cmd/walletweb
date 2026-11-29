@@ -108,6 +108,28 @@ test('presupuesto: estados y proyección', () => {
   assert.equal(C.budgetStatus({ method: 'pctExpected', value: 0 }, 0, ctx, 80).state, 'nodata');
 });
 
+test('compra a cuotas: sin interés y con interés (cuota fija)', () => {
+  const flat = C.installmentPlan(1200000, 12, 0);
+  assert.ok(flat.every(c => c.amount === 100000 && c.interest === 0));
+  const p = C.installmentPlan(1200000, 12, 200); // 2 % M.V.
+  assert.equal(C.sum(p.map(c => c.capital)), 1200000);
+  assert.equal(p[0].interest, 24000);
+  assert.equal(p[0].amount, 113472);
+  assert.ok(p.slice(0, 11).every(c => c.amount === 113472));
+  assert.ok(Math.abs(p[11].amount - 113472) <= 10); // la última cierra el saldo (redondeo de pesos)
+  const tx = { type: 'expense', status: 'confirmed', amount: 1200000, date: '2026-11-20', installments: { n: 12, firstMonth: '2026-12', interestBp: 200 } };
+  assert.equal(C.expenseInMonth(tx, '2026-11', 'installment'), 0);
+  assert.equal(C.expenseInMonth(tx, '2026-12', 'installment'), 113472);
+  assert.equal(C.expenseInMonth(tx, '2027-12', 'installment'), 0);
+  assert.equal(C.expenseInMonth(tx, '2026-11', 'purchase'), C.sum(p.map(c => c.amount)));
+  const st = C.installmentStatus(tx, '2027-01');
+  assert.equal(st.paidCount, 2); assert.equal(st.interest, C.sum(p.map(c => c.interest))); assert.equal(st.pendingAmount, st.total - 2 * 113472);
+  const t0 = { ...tx, installments: { n: 12, firstMonth: '2026-12', interestBp: 0 } };
+  assert.equal(C.expenseInMonth(t0, '2027-03', 'installment'), 100000);
+  assert.ok(Math.abs(C.eaToMonthlyBp(26.82) - 200) < 0.1); // 26,82 % E.A. ≈ 2 % M.V.
+  assert.equal(C.monthlyBpToEa(200), 26.82);
+});
+
 test('presupuesto: vigencia por meses', () => {
   const b = { fromMonth: '2026-11', untilMonth: C.budgetUntil('2026-11', 'months', 3) };
   assert.equal(b.untilMonth, '2027-01');
