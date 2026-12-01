@@ -1,7 +1,7 @@
 /* WalletWeb — base: estado, almacenamiento local, utilidades de interfaz, bloqueo. */
 'use strict';
 const C = window.WWCore;
-const APP_VERSION = '1.43.0';
+const APP_VERSION = '1.44.0';
 let OFFLINE_ST = null; // estado de lo guardado para usar sin conexión (lo informa sw.js)
 const IN_FRAME = (() => { try { return window.self !== window.top; } catch (e) { return true; } })();
 const $ = (s, el = document) => el.querySelector(s);
@@ -514,11 +514,30 @@ async function passkeyRegister() {
       pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
       authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' }, hints: ['client-device'], timeout: 60000, attestation: 'none' } });
     let transports = []; try { transports = (cred.response.getTransports ? cred.response.getTransports() : []).filter(t => typeof t === 'string' && /^[a-z-]{1,20}$/.test(t)).slice(0, 6); } catch (e) { /* */ }
-    S.settings.passkey = { id: C.b64(new Uint8Array(cred.rawId)), createdAt: new Date().toISOString(), device: deviceLabel(), transports };
+    const provider = passkeyProvider(cred.response);
+    S.settings.passkey = { id: C.b64(new Uint8Array(cred.rawId)), createdAt: new Date().toISOString(), device: deviceLabel(), transports, provider };
     audit('security.passkey_added', 'security', null, 'Passkey registrada en ' + deviceLabel()); save();
-    toast('Desbloqueo del dispositivo activado');
+    if (provider === 'google') toast('La llave quedó en el Gestor de contraseñas de Google: por eso al desbloquear sale su ventana. Para que salga solo Face ID, mira Ajustes → Bloqueo y desbloqueo.', null, null, 9000);
+    else toast('Desbloqueo del dispositivo activado');
     return true;
   } catch (e) { toast(e.name === 'NotAllowedError' ? 'Registro cancelado.' : 'No se pudo registrar la passkey en este navegador.'); return false; }
+}
+/* Dónde quedó guardada la llave: el gestor de contraseñas se reconoce por su identificador público (AAGUID) dentro de los
+   datos del registro. Solo se guarda 'google', 'apple' u 'otro' (nunca el identificador ni datos de la llave). */
+const PK_AAGUID = { 'ea9b8d664d011d213ce4b6b48cb575d4': 'google', 'adce000235bcc60a648b0b25f1f05503': 'google', 'fbfc3007154e4ecc8c0b6e020557d7bd': 'apple', 'dd4ec289e01d41c9bb8970fa845d4bf2': 'apple' };
+const PK_PROVIDER_LABEL = { google: 'Gestor de contraseñas de Google', apple: 'Contraseñas de Apple (iCloud)', otro: 'otro gestor de contraseñas' };
+function passkeyProvider(resp) {
+  try {
+    let ad = null;
+    if (resp.getAuthenticatorData) ad = new Uint8Array(resp.getAuthenticatorData());
+    else { // sin getAuthenticatorData: se busca "authData" dentro del objeto de atestación (CBOR)
+      const a = new Uint8Array(resp.attestationObject), key = [0x68, 0x61, 0x75, 0x74, 0x68, 0x44, 0x61, 0x74, 0x61];
+      for (let i = 0; i + 12 < a.length && !ad; i++) if (key.every((v, k) => a[i + k] === v)) { const j = i + 9, t = a[j]; const len = t === 0x58 ? a[j + 1] : t === 0x59 ? (a[j + 1] << 8) | a[j + 2] : -1; const st = t === 0x58 ? j + 2 : j + 3; if (len > 0) ad = a.slice(st, st + len); }
+    }
+    if (!ad || ad.length < 53 || !(ad[32] & 0x40)) return '';
+    const g = Array.from(ad.slice(37, 53), b => b.toString(16).padStart(2, '0')).join('');
+    return /^0+$/.test(g) ? '' : PK_AAGUID[g] || 'otro'; // en ceros: el navegador no dice cuál es
+  } catch (e) { return ''; }
 }
 let pkBusy = false;
 async function passkeyUnlock(silent) {

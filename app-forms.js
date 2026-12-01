@@ -56,7 +56,7 @@ async function saveDraftReceipt(me) {
   let src = null;
   if (me._scan?.src) { src = me._scanSrcFor === me._scan.src ? me._scanSrcBlob : await canvasToBlob(me._scan.src, 'image/jpeg', 0.9); me._scanSrcBlob = src; me._scanSrcFor = me._scan.src; }
   if (D !== me) return;
-  await Store.set(draftRcptKey(), { at: Date.now(), blob: me.receiptBlob, meta: me.receiptMeta, thumb: me._thumbBlob || null, jpeg: me._scanJpeg || null, size: me._scanSize || null, words: me._pdfWords || null,
+  await Store.set(draftRcptKey(), { at: Date.now(), blob: me.receiptBlob, meta: me.receiptMeta, thumb: me._thumbBlob || null, jpeg: me._scanJpeg || null, ocrJpeg: me._ocrJpeg || null, size: me._scanSize || null, words: me._pdfWords || null,
     charH: me._scanCharH || 0, scan: me._scan ? { quad: me._scan.quad, curve: me._scan.curve, userCurve: !!me._scan.userCurve, manual: !!me._scan.manual } : null, src, ocrDone });
   Store.del(draftSrcKey()); // ya quedó en la factura
 }
@@ -81,7 +81,8 @@ async function restoreDraftReceipt(me) {
       Object.assign(me, { receiptBlob: r.blob, receiptMeta: r.meta, _thumbBlob: r.thumb || null, _scanJpeg: r.jpeg || null, _scanSize: r.size || null, _pdfWords: r.words || null, _scanCharH: r.charH || 0, removeReceipt: false, more: true });
       if (r.thumb) me._thumbUrl = URL.createObjectURL(r.thumb);
       if (r.src && r.scan) { const cv = await imageFileToCanvas(r.src, 100000); me._scan = Object.assign({ src: cv }, r.scan); me._scanSrcBlob = r.src; me._scanSrcFor = cv; }
-      if (r.jpeg) me._ocrFile = await imageFileToCanvas(r.jpeg, 100000); else if ((r.meta?.type || '').startsWith('image/')) me._ocrFile = r.blob;
+      me._ocrJpeg = r.ocrJpeg || null;
+      if (r.ocrJpeg || r.jpeg) me._ocrFile = await imageFileToCanvas(r.ocrJpeg || r.jpeg, 100000); else if ((r.meta?.type || '').startsWith('image/')) me._ocrFile = r.blob;
       if (D !== me) return;
       draftRcptSig = [me.receiptBlob, me._scan && me._scan.src, !!r.ocrDone];
       if (!r.ocrDone && me._ocrFile && (me.type === 'expense' || me.type === 'income')) runOcr(me._ocrFile, me._scanCharH, null); else rerenderTx();
@@ -231,14 +232,14 @@ async function viewReceipt(id) {
     const b = await Store.get('rcpt:' + id); if (!b) { toast('El archivo ya no está en este dispositivo.'); return; }
     name = t.receipt.name || name;
     if (b.type === 'application/pdf') { pdf = b; image = await pdfExtractJpeg(b); } else image = b;
-    sub = [t.receipt.scanned ? (t.receipt.mode === 'color' ? 'Color' : 'Versión mejorada') : '', Math.round(b.size / 1024) + ' KB'].filter(Boolean).join(' · ');
+    sub = [t.receipt.scanned ? SCAN_MODE_LABEL[t.receipt.mode] || 'Versión mejorada' : '', Math.round(b.size / 1024) + ' KB'].filter(Boolean).join(' · ');
   } else if (D) {
     const saved = D.id && !D.removeReceipt ? txById(D.id)?.receipt : null, meta = D.receiptMeta || saved || {};
     name = meta.name || name; canAdjust = !!D._scan;
     if (D.receiptBlob) { if (D.receiptBlob.type === 'application/pdf') pdf = D.receiptBlob; else image = D.receiptBlob; }
     else if (saved) { const b = await Store.get('rcpt:' + D.id); if (b?.type === 'application/pdf') pdf = b; else image = b || null; }
     if (D._scanJpeg) image = D._scanJpeg; else if (!image && pdf) image = await pdfExtractJpeg(pdf);
-    sub = [meta.scanned || D._scan ? (meta.mode === 'color' ? 'Color' : 'Versión mejorada') : '', meta.size ? Math.round(meta.size / 1024) + ' KB' : ''].filter(Boolean).join(' · ');
+    sub = [meta.scanned || D._scan ? SCAN_MODE_LABEL[meta.mode] || 'Versión mejorada' : '', meta.size ? Math.round(meta.size / 1024) + ' KB' : ''].filter(Boolean).join(' · ');
   }
   if (!image && !pdf) return;
   openViewer({ image, pdf, name, sub, canAdjust });
@@ -246,26 +247,27 @@ async function viewReceipt(id) {
 // Resultado del escáner → JPEG limpio, miniatura y PDF; luego se lee el texto
 async function useScan(res) {
   if (!D) return;
-  const cv = res.canvas, me = D;
+  const cv = res.canvas, oc = res.ocrCanvas || cv, me = D; // cv: el acabado elegido; oc: la versión mejorada (la que lee mejor)
   me._scanBusy = true; // mientras se arma el PDF, Guardar espera (si no, la factura nueva se perdería)
-  let jpeg, thumb, pdf;
+  let jpeg, thumb, pdf, ocrJpeg = null;
   try {
     jpeg = await canvasToBlob(cv, 'image/jpeg', 0.82);
+    if (oc !== cv) ocrJpeg = await canvasToBlob(oc, 'image/jpeg', 0.85); // para el borrador: "Volver a leer" sigue leyendo la versión mejorada
     thumb = await canvasToBlob(scaleCanvas(cv, 420), 'image/jpeg', 0.72);
     pdf = await buildReceiptPdf(jpeg, cv.width, cv.height, []);
   } finally { me._scanBusy = false; }
   if (D !== me) return;
   if (D._thumbUrl) URL.revokeObjectURL(D._thumbUrl);
-  D._thumbBlob = thumb; D._thumbUrl = URL.createObjectURL(thumb); D._scanJpeg = jpeg; D._scanSize = [cv.width, cv.height]; D._pdfWords = null;
+  D._thumbBlob = thumb; D._thumbUrl = URL.createObjectURL(thumb); D._scanJpeg = jpeg; D._ocrJpeg = ocrJpeg; D._scanSize = [cv.width, cv.height]; D._pdfWords = null;
   D._scan = { src: res.src, quad: res.quad, curve: res.curve, userCurve: res.userCurve, manual: res.manual };
   D.receiptBlob = pdf;
   D.receiptMeta = { name: 'Factura.pdf', type: 'application/pdf', size: pdf.size, hash: D._srcHash || await blobHash(jpeg), scanned: true, mode: res.mode };
   D._srcHash = null;
-  D.removeReceipt = false; D._ocrFile = cv; D._scanCharH = res.charH || 0; D._ocrFlat = res.flatSrc ? { flatSrc: res.flatSrc, flatMode: res.flatMode } : null; D.more = true;
+  D.removeReceipt = false; D._ocrFile = oc; D._scanCharH = res.charH || 0; D._ocrFlat = res.flatSrc ? { flatSrc: res.flatSrc, flatMode: res.flatMode } : null; D.more = true;
   if (res.fingers > 50) toast('Se borraron los dedos que tapaban el borde.');
   // Foto de poca resolución (cámara en vivo) y letra pequeña: con la cámara del teléfono a resolución completa se lee mucho mejor
   else if (res.charH && res.charH < 17 && res.src && Math.max(res.src.width, res.src.height) < 2600) toast('La letra quedó pequeña. Para leerla mejor, escanea con "Foto HD".', null, null, 6000);
-  if (D.type === 'expense' || D.type === 'income') runOcr(cv, res.charH, D._ocrFlat); else rerenderTx();
+  if (D.type === 'expense' || D.type === 'income') runOcr(oc, res.charH, D._ocrFlat); else rerenderTx();
 }
 async function blobHash(b) { return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await b.arrayBuffer()))).map(x => x.toString(16).padStart(2, '0')).join(''); }
 function ocrStatusHTML() {
@@ -723,7 +725,7 @@ async function receiptPick(input) {
   const dup = S.transactions.find(t => t.receipt?.hash === hash && t.id !== D.id && !t.deletedAt);
   if (dup && !(await confirmDialog(`Este comprobante ya está adjunto a "${txTitle(dup)}" (${fdShort(dup.date)}). ¿Adjuntarlo de todos modos?`, { title: 'Posible duplicado', confirmText: 'Adjuntar' }))) return;
   if (D._thumbUrl) { URL.revokeObjectURL(D._thumbUrl); D._thumbUrl = null; }
-  D.receiptBlob = blob; D.receiptMeta = { name, type: blob.type, size: blob.size, hash }; D.removeReceipt = false; D._scan = null; D._scanJpeg = null; D._thumbBlob = null; D._ocrFile = kind === 'image' ? f : null; D._ocrFlat = null; D.more = true;
+  D.receiptBlob = blob; D.receiptMeta = { name, type: blob.type, size: blob.size, hash }; D.removeReceipt = false; D._scan = null; D._scanJpeg = null; D._ocrJpeg = null; D._thumbBlob = null; D._ocrFile = kind === 'image' ? f : null; D._ocrFlat = null; D.more = true;
   if (kind === 'image' && (D.type === 'expense' || D.type === 'income')) runOcr(f);
   else { rerenderTx(); toast('Factura adjunta (' + Math.round(blob.size / 1024) + ' KB)'); }
 }
@@ -1160,8 +1162,12 @@ function securitySheet() {
       <div class="grid2"><input class="input" id="pin1" type="password" inputmode="numeric" maxlength="6" placeholder="Nuevo PIN (4–6)" autocomplete="new-password" aria-label="Nuevo PIN"><input class="input" id="pin2" type="password" inputmode="numeric" maxlength="6" placeholder="Repetir" autocomplete="new-password" aria-label="Repetir PIN"></div>
       <button class="btn block" style="margin-top:10px" data-act="pinSave">${st.pin ? 'Cambiar PIN' : 'Crear PIN'}</button><div id="pinErr" class="err" role="alert"></div></div>
     <div class="card"><b>Desbloqueo del dispositivo (passkey)</b><p class="muted small">Usa Face ID, Touch ID, huella o Windows Hello si tu dispositivo lo permite. WalletWeb nunca recibe datos biométricos. El PIN sigue siendo la alternativa.</p>
-      ${st.passkey ? `<p class="small">Activo desde ${esc(fdt(st.passkey.createdAt))} · ${esc(st.passkey.device || '')}</p>
-        <p class="hint" style="margin:0 0 10px">¿Al desbloquear aparece una ventana de Google? Es porque la llave quedó guardada en el Gestor de contraseñas de Google. Toca <b>Volver a registrar</b> y, cuando el iPhone pregunte dónde guardarla, elige <b>Contraseñas</b> (de Apple): así solo aparece Face ID. La ventana pequeña del sistema siempre sale; una app web no puede quitarla.</p>
+      ${st.passkey ? `<p class="small">Activo desde ${esc(fdt(st.passkey.createdAt))} · ${esc(st.passkey.device || '')}${PK_PROVIDER_LABEL[st.passkey.provider] ? `<br>Guardada en: <b>${esc(PK_PROVIDER_LABEL[st.passkey.provider])}</b>` : ''}</p>
+        ${st.passkey.provider === 'apple' ? '' : `<p class="hint" style="margin:0 0 10px">${st.passkey.provider === 'google' ? 'Por eso al desbloquear sale la ventana de Google.' : '¿Al desbloquear sale una ventana de Google? Es porque la llave quedó en el Gestor de contraseñas de Google (pasa cuando Chrome está activado para llenar contraseñas).'} Para que salga solo Face ID:<br>
+          1. Toca <b>Volver a registrar</b>.<br>
+          2. Si aparece la ventana de Google, toca <b>Guardar de otra forma</b> (u <b>Otras opciones</b>) y elige <b>Contraseñas</b> o <b>Llavero de iCloud</b>.<br>
+          3. Si no aparece esa opción: en los Ajustes del iPhone → <b>General → Autorrelleno y contraseñas</b>, apaga <b>Chrome</b> un momento, vuelve a registrar aquí y después lo puedes encender de nuevo.<br>
+          Si al registrar la app te avisa que quedó en Google, repite el paso 2 o el 3. La animación pequeña de Face ID siempre sale.</p>`}
         <div class="grid2"><button class="btn" data-act="passkeyRedo">${ic('face', 'sm')} Volver a registrar</button><button class="btn" data-act="passkeyRemove">Quitar passkey</button></div>` : `<button class="btn block" data-act="passkeyAdd" ${st.pin ? '' : 'disabled'}>${ic('face', 'sm')} Activar</button>${st.pin ? '' : '<p class="hint">Primero crea un PIN.</p>'}`}</div>
     <div class="card"><div class="field"><label for="lm">Bloquear tras inactividad</label><select id="lm" class="input" data-bind="settings.lockMinutes">${optionList([1, 2, 5, 10, 15].map(n => [String(n), n + (n === 1 ? ' minuto' : ' minutos')]), String(st.lockMinutes))}</select><p class="hint">No se puede desactivar.</p></div>
       ${sw('settings.lockOnHide', st.lockOnHide, 'Bloquear al salir de la app', 'Oculta importes de inmediato al cambiar de app')}

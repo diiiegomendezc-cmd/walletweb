@@ -1,5 +1,5 @@
 /* WalletWeb — service worker: la app funciona sin conexión. No guarda datos financieros: solo los archivos de la app. */
-const VERSION = 'walletweb-v1.43.0';
+const VERSION = 'walletweb-v1.44.0';
 // El lector de facturas va en una caché aparte que no se borra con cada versión de la app (son ~6 MB):
 // se descarga una sola vez. Subir VENDOR solo si cambian los archivos de vendor/tesseract.
 const VENDOR = 'walletweb-vendor-1';

@@ -1072,7 +1072,8 @@ function scanDewarp(canvas, passes = 3) {
 }
 
 // Recorta el blanco sobrante alrededor del texto (queda un margen parejo)
-function scanTrim(canvas) {
+// Recorte de los márgenes vacíos: se calcula sobre la versión limpia y se aplica igual a las demás (mismo tamaño y posición)
+function scanTrimBox(canvas) {
   const w = canvas.width, h = canvas.height, d = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
   const rows = new Uint32Array(h), cols = new Uint32Array(w);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = (y * w + x) * 4; if (d[i] + d[i + 1] + d[i + 2] < 480) { rows[y]++; cols[x]++; } }
@@ -1080,13 +1081,59 @@ function scanTrim(canvas) {
   let y0 = 0, y1 = h - 1, x0 = 0, x1 = w - 1;
   while (y0 < h && rows[y0] < minRow) y0++; while (y1 > y0 && rows[y1] < minRow) y1--;
   while (x0 < w && cols[x0] < minCol) x0++; while (x1 > x0 && cols[x1] < minCol) x1--;
-  if (y1 - y0 < h * 0.2 || x1 - x0 < w * 0.2) return canvas; // casi vacío: no tocar
+  if (y1 - y0 < h * 0.2 || x1 - x0 < w * 0.2) return null; // casi vacío: no tocar
   const m = Math.round(Math.max(x1 - x0, 200) * 0.06);
   x0 = Math.max(0, x0 - m); y0 = Math.max(0, y0 - m); x1 = Math.min(w - 1, x1 + m); y1 = Math.min(h - 1, y1 + m);
   const nw = x1 - x0 + 1, nh = y1 - y0 + 1;
-  if (nw * nh > w * h * 0.92) return canvas;
-  const out = document.createElement('canvas'); out.width = nw; out.height = nh;
-  out.getContext('2d').drawImage(canvas, x0, y0, nw, nh, 0, 0, nw, nh); return out;
+  if (nw * nh > w * h * 0.92) return null;
+  return { x0, y0, nw, nh };
+}
+function scanCropBox(canvas, b) {
+  if (!b) return canvas;
+  const out = document.createElement('canvas'); out.width = b.nw; out.height = b.nh;
+  out.getContext('2d').drawImage(canvas, b.x0, b.y0, b.nw, b.nh, 0, 0, b.nw, b.nh); return out;
+}
+function scanTrim(canvas) { return scanCropBox(canvas, scanTrimBox(canvas)); }
+/* Acabados del escáner. La lectura (OCR) siempre usa la versión mejorada; el acabado es lo que se guarda y se ve.
+   'original': los colores tal cual salieron en la foto (solo recorte y enderezado).
+   'soft': luz pareja pero suave: aclara las sombras sin borrarlas, quita el tinte de la luz y da un poco de contraste.
+   'clean': la limpieza fuerte de siempre (solo queda lo impreso). 'color' es el nombre antiguo de un acabado que pasó a 'soft'. */
+const SCAN_MODES = [['original', 'Original'], ['soft', 'Suave'], ['clean', 'Mejorada']];
+const SCAN_MODE_LABEL = { original: 'Original', soft: 'Suave', clean: 'Versión mejorada', color: 'Color' };
+function scanModeOf(m) { return m === 'color' ? 'soft' : SCAN_MODES.some(x => x[0] === m) ? m : 'clean'; }
+function scanLook(canvas, mode) {
+  const w = canvas.width, h = canvas.height, out = document.createElement('canvas'); out.width = w; out.height = h;
+  const octx = out.getContext('2d', { willReadFrequently: true }); octx.drawImage(canvas, 0, 0);
+  if (mode !== 'soft') return out;
+  const n = w * h, id = octx.getImageData(0, 0, w, h), d = id.data;
+  const wb = sWhiteGains(d, n); // quita el tinte de la luz (papel blanco, no amarillo ni azul)
+  // luz del papel por zonas (las letras se tapan con un cierre morfológico), a baja resolución
+  const q = Math.max(1, Math.round(Math.min(w, h) / 400)), wq = Math.ceil(w / q), hq = Math.ceil(h / q), gq = new Float32Array(wq * hq), cq = new Uint16Array(wq * hq);
+  for (let y = 0; y < h; y++) { const row = ((y / q) | 0) * wq; for (let x = 0; x < w; x++) { const i = (y * w + x) * 4, j = row + ((x / q) | 0); gq[j] += 0.299 * d[i] * wb[0] + 0.587 * d[i + 1] * wb[1] + 0.114 * d[i + 2] * wb[2]; cq[j]++; } }
+  for (let j = 0; j < gq.length; j++) gq[j] /= cq[j] || 1;
+  const rT = Math.max(3, Math.round(wq * 0.02));
+  const bgq = sBoxBlur(sMorph(sMorph(gq, wq, hq, rT, true), wq, hq, Math.round(rT * 0.7), false), wq, hq, Math.max(2, Math.round(rT * 0.8)));
+  const srt = Float32Array.from(bgq).sort(), ref = Math.max(60, srt[Math.floor(srt.length * 0.9)] || 200);
+  // las sombras se aclaran el 70 % (en escala de luz), el papel queda cerca de blanco
+  const top = Math.min(1.7, 246 / ref), gain = new Float32Array(wq * hq);
+  for (let j = 0; j < gain.length; j++) gain[j] = Math.pow(ref / Math.max(25, bgq[j]), 0.7) * top;
+  const gAt = (x, y) => { const fx = Math.max(0, Math.min(wq - 1.001, x / q - 0.5)), fy = Math.max(0, Math.min(hq - 1.001, y / q - 0.5)), x0 = fx | 0, y0 = fy | 0, ax = fx - x0, ay = fy - y0, j = y0 * wq + x0;
+    return (gain[j] * (1 - ax) + gain[j + 1] * ax) * (1 - ay) + (gain[j + wq] * (1 - ax) + gain[j + wq + 1] * ax) * ay; };
+  const hist = new Uint32Array(256), pap = [0, 0, 0]; let pc = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const p = y * w + x, i = p * 4, k = gAt(x, y);
+    for (let c = 0; c < 3; c++) d[i + c] = Math.min(255, d[i + c] * wb[c] * k);
+    if ((p & 3) === 0) { const l = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]; hist[Math.min(255, l | 0)]++; if (l > 190 && l < 254) { pap[0] += d[i]; pap[1] += d[i + 1]; pap[2] += d[i + 2]; pc++; } }
+  }
+  // el papel queda neutro (sin tinte rosado, amarillo ni azul) aunque la luz tuviera color
+  const pm = pc ? pap.map(v => v / pc) : [1, 1, 1], pl = pc ? 0.299 * pm[0] + 0.587 * pm[1] + 0.114 * pm[2] : 1, f = pm.map(v => pc ? Math.max(0.8, Math.min(1.25, pl / v)) : 1);
+  // un poco de contraste: el papel se queda donde está y la tinta más oscura (percentil 1) baja hacia el negro
+  let acc = 0, tot = 0, blk = 0; for (let v = 0; v < 256; v++) tot += hist[v];
+  for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= tot * 0.01) { blk = v; break; } }
+  const P = 246, b0 = Math.min(P - 60, blk * 0.65), s = P / (P - b0);
+  for (let p = 0; p < n; p++) { const i = p * 4; for (let c = 0; c < 3; c++) d[i + c] = Math.max(0, Math.min(255, P - (P - d[i + c] * f[c]) * s)); }
+  octx.putImageData(id, 0, 0);
+  return out;
 }
 function sSolve(A, b) { // Gauss con pivoteo; null si es singular
   const n = b.length, M = A.map((r, i) => [...r, b[i]]);
@@ -1436,7 +1483,7 @@ function ocrWords(data) {
 const SC = { el: null, stream: null, timer: null, last: null, stable: 0, auto: true, onDone: null, src: null, quad: null, curve: null, mode: 'clean', drag: -1 };
 function openScanner(onDone, preset) {
   closeScanner();
-  SC.onDone = onDone; SC.auto = S.settings.scanAuto !== false; SC.mode = S.settings.scanMode || 'clean';
+  SC.onDone = onDone; SC.auto = S.settings.scanAuto !== false; SC.mode = scanModeOf(S.settings.scanMode); SC.big = false; SC.pv = null;
   const el = document.createElement('div'); el.className = 'scanner'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-label', 'Escanear factura');
   document.body.appendChild(el); SC.el = el; document.body.style.overflow = 'hidden';
   if (preset) { scanEditor(preset.canvas, preset.quad, preset.curve, preset.userCurve, preset.manual); return; }
@@ -1519,7 +1566,7 @@ async function scanShot(quad) {
 }
 // Pantalla para ajustar el recorte: esquinas (círculos grandes) y curvatura de cada borde (círculos pequeños del medio)
 function scanEditor(canvas, quad, curve, userCurve, manual) {
-  SC.src = canvas;
+  SC.src = canvas; SC.big = false; SC.pv = null;
   SC.det = null; SC.autoQuad = null; SC.autoInit = null; SC.manual = !!manual;
   if (!curve && !manual) { const a = scanAutoDetect(canvas); if (a.quad) { quad = a.quad; curve = a.curve; SC.det = a.det; SC.autoQuad = a.quad.map(p => p.slice()); } } // detección fina sobre la foto tomada
   SC.quad = (quad || scanFullQuad(canvas.width, canvas.height)).map(p => p.slice());
@@ -1530,12 +1577,12 @@ function scanEditor(canvas, quad, curve, userCurve, manual) {
   SC.el.innerHTML = `<div class="sc-top"><button class="sc-btn" data-sc="retake" aria-label="Repetir">${ic('left')}</button><div class="sc-title">Ajusta el recorte</div><button class="sc-btn" data-sc="rotate" aria-label="Rotar">${ic('repeat')}</button></div>
     <div class="sc-stage"><canvas class="sc-edit" aria-label="Foto con el recorte. Arrastra las esquinas para ajustarlo."></canvas></div>
     <div class="sc-hint"></div>
-    <div class="sc-manual-row"><button type="button" class="sc-btn sc-manual" data-sc="manual"></button></div>
-    <div class="sc-bar2"><div class="seg sc-seg" role="group" aria-label="Acabado">${[['clean', 'Mejorada'], ['color', 'Color']].map(([v, l]) => `<button type="button" data-sc="mode" data-v="${v}" aria-pressed="${SC.mode === v}">${l}</button>`).join('')}</div>
-      <button class="btn primary sc-done" data-sc="done">${ic('check', 'sm')} Usar</button></div>`;
+    <div class="sc-looks" role="group" aria-label="Acabado">${SCAN_MODES.map(([v, l]) => `<button type="button" class="sc-look" data-sc="mode" data-v="${v}" aria-pressed="${SC.mode === v}"><span class="sc-look-img"><canvas aria-hidden="true"></canvas><i class="sc-look-zoom" aria-hidden="true">${ic('zoom', 'sm')}</i></span><span class="sc-look-l">${l}</span></button>`).join('')}</div>
+    <div class="sc-bar2"><button type="button" class="sc-btn sc-manual" data-sc="manual"></button><button class="btn primary sc-done" data-sc="done">${ic('check', 'sm')} Usar</button></div>`;
   const ec = $('.sc-edit', SC.el);
   const pos = e => { const r = ec.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
   ec.addEventListener('pointerdown', e => {
+    if (SC.big) { scanBig(false); e.preventDefault(); return; }
     const [px, py] = pos(e), t = SC.view; if (!t) return;
     let best = -1, bd = 34;
     scanHandles().forEach((hd, i) => { const dd = Math.hypot(t.ox + hd.x * t.k - px, t.oy + hd.y * t.k - py) - (i < 4 ? 6 : 0); if (dd < bd) { bd = dd; best = i; } });
@@ -1560,19 +1607,56 @@ function scanEditor(canvas, quad, curve, userCurve, manual) {
     }
     drawEditor(); e.preventDefault();
   });
-  const up = () => { SC.drag = -1; drawEditor(); };
+  const up = () => { const moved = SC.drag >= 0; SC.drag = -1; drawEditor(); if (moved) scanPreviewSoon(); };
   ec.addEventListener('pointerup', up); ec.addEventListener('pointercancel', up);
   scanEditorUI();
-  requestAnimationFrame(drawEditor);
+  requestAnimationFrame(() => { drawEditor(); scanPreviewSoon(60); });
 }
+/* Vista previa de los acabados (abajo del recorte): una copia pequeña del recorte (~900 px) con cada acabado. Se calcula
+   al abrir y cada vez que se suelta una esquina, en pasos cortos para no trabar la pantalla; si el recorte cambia a mitad
+   de camino, se empieza de nuevo. Es aproximada: el resultado final se calcula con la foto completa y enderezando renglones. */
+function scanPreviewSoon(delay) { clearTimeout(SC.pvTimer); SC.pvJob = (SC.pvJob || 0) + 1; SC.pvTimer = setTimeout(scanPreview, delay == null ? 180 : delay); }
+async function scanPreview() {
+  if (!SC.el || !SC.src || !$('.sc-looks', SC.el)) return;
+  const job = SC.pvJob, src = SC.src, key = JSON.stringify([src.width, src.height, SC.quad, SC.manual ? 0 : SC.curve]);
+  const step = () => new Promise(r => setTimeout(r, 0)), live = () => SC.el && SC.src === src && SC.pvJob === job;
+  if (SC.pv && SC.pv.key === key && SC.pv.src === src) { scanPaintLooks(); return; }
+  $$('.sc-look', SC.el).forEach(x => x.classList.add('busy'));
+  let base = scanWarp(src, SC.quad, 900, SC.manual ? curveZero() : SC.curve);
+  if (!live()) return;
+  if (!SC.manual) { await step(); if (!live()) return; try { base = scanDeskew(base).canvas; } catch (e) { /* sin enderezar */ } }
+  SC.pv = { key, src, base, looks: {} };
+  const order = [SC.mode, ...SCAN_MODES.map(m => m[0]).filter(m => m !== SC.mode)];
+  for (const m of order) {
+    await step(); if (!live()) return;
+    try { SC.pv.looks[m] = m === 'clean' ? scanClean(base, 'clean').canvas : scanLook(base, m); } catch (e) { SC.pv.looks[m] = base; }
+    scanPaintLooks(); if (SC.big && m === SC.mode) drawEditor();
+  }
+}
+// Cada miniatura muestra la parte de arriba de la factura (donde están la tienda y los primeros renglones)
+function scanPaintLooks() {
+  if (!SC.el || !SC.pv) return;
+  $$('.sc-look', SC.el).forEach(btn => {
+    const im = SC.pv.looks[btn.dataset.v], cv = $('canvas', btn); if (!im || !cv) return;
+    btn.classList.remove('busy');
+    const r = cv.getBoundingClientRect(), dpr = devicePixelRatio || 1, W = Math.max(1, Math.round(r.width * dpr)), H = Math.max(1, Math.round(r.height * dpr));
+    if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+    const k = Math.max(W / im.width, H / im.height), sw = W / k, sh = H / k, x = cv.getContext('2d');
+    x.imageSmoothingQuality = 'high'; x.drawImage(im, (im.width - sw) / 2, 0, sw, sh, 0, 0, W, H);
+  });
+}
+function scanBig(on) { SC.big = !!on; if (SC.big && !SC.pv) scanPreviewSoon(0); scanEditorUI(); drawEditor(); }
 /* Recorte manual en rectángulo (capturas de pantalla, o cuando la detección automática se equivoca): el recorte es un
    rectángulo recto que se ajusta con las esquinas, los lados o arrastrándolo; la imagen se recorta tal cual, sin
    enderezar renglones ni quitar dedos. */
 function scanEditorUI() {
   const h = $('.sc-hint', SC.el), b = $('.sc-manual', SC.el); if (!h || !b) return;
-  h.textContent = SC.manual ? 'Arrastra las esquinas o los lados del rectángulo. Toca adentro y arrastra para moverlo.' : 'Círculos grandes: esquinas. Puntos pequeños: arrástralos para seguir la forma del papel.';
+  h.textContent = SC.big ? 'Así quedará. Toca la imagen para volver al recorte.' : SC.manual ? 'Arrastra las esquinas o los lados del rectángulo. Toca adentro y arrastra para moverlo.' : 'Círculos grandes: esquinas. Puntos pequeños: arrástralos para seguir la forma del papel.';
   b.setAttribute('aria-pressed', String(SC.manual));
-  b.innerHTML = SC.manual ? `${ic('repeat', 'sm')} Volver al recorte automático` : `${ic('edit', 'sm')} Ajustar a mano (rectángulo)`;
+  b.setAttribute('aria-label', SC.manual ? 'Volver al recorte automático' : 'Ajustar a mano con un rectángulo');
+  b.innerHTML = SC.manual ? `${ic('repeat', 'sm')} Automático` : `${ic('edit', 'sm')} A mano`;
+  const t = $('.sc-title', SC.el); if (t) t.textContent = SC.big ? 'Vista previa' : 'Ajusta el recorte';
+  $$('.sc-look', SC.el).forEach(x => { const on = x.dataset.v === SC.mode, l = $('.sc-look-l', x).textContent; x.setAttribute('aria-pressed', String(on)); x.setAttribute('aria-label', l + (on ? (SC.big ? ', en grande' : ', toca otra vez para verla en grande') : '')); });
 }
 function sQuadBox(q) { const xs = q.map(p => p[0]), ys = q.map(p => p[1]); return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) }; }
 function scanStartRect() { const w = SC.src.width, h = SC.src.height, m = Math.round(Math.min(w, h) * 0.03); return { x0: m, y0: m, x1: w - m, y1: h - m }; }
@@ -1601,7 +1685,7 @@ function scanToggleManual() {
     if (!SC.autoInit) { const a = scanAutoDetect(SC.src); SC.det = a.det; SC.autoQuad = a.quad ? a.quad.map(p => p.slice()) : null; SC.autoInit = { quad: (a.quad || scanFullQuad(SC.src.width, SC.src.height)).map(p => p.slice()), curve: a.curve || curveZero() }; }
     SC.quad = SC.autoInit.quad.map(p => p.slice()); SC.curve = JSON.parse(JSON.stringify(SC.autoInit.curve)); SC.userCurve = false;
   } else { SC.manual = true; scanSetRect(scanStartRect()); }
-  scanEditorUI(); drawEditor();
+  scanEditorUI(); drawEditor(); scanPreviewSoon();
 }
 // Puntos de control: 0–3 esquinas; después varios puntos por borde (más en los bordes largos) para dar formas irregulares
 function scanHandles() {
@@ -1624,6 +1708,13 @@ function drawEditor() {
   const ec = SC.el && $('.sc-edit', SC.el); if (!ec) return;
   const r = ec.getBoundingClientRect(); ec.width = r.width * devicePixelRatio; ec.height = r.height * devicePixelRatio;
   const c = ec.getContext('2d'); c.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0); c.clearRect(0, 0, r.width, r.height);
+  if (SC.big) { // vista previa grande del acabado elegido
+    const im = SC.pv && (SC.pv.looks[SC.mode] || SC.pv.base);
+    if (im) { const kk = Math.min((r.width - 24) / im.width, (r.height - 24) / im.height), w2 = im.width * kk, h2 = im.height * kk;
+      c.imageSmoothingQuality = 'high'; c.drawImage(im, (r.width - w2) / 2, (r.height - h2) / 2, w2, h2); }
+    if (!SC.pv || !SC.pv.looks[SC.mode]) { c.fillStyle = 'rgba(0,0,0,.55)'; c.fillRect(0, 0, r.width, r.height); c.fillStyle = '#fff'; c.font = '600 15px -apple-system, system-ui, sans-serif'; c.textAlign = 'center'; c.fillText('Preparando la vista previa…', r.width / 2, r.height / 2); }
+    return;
+  }
   const k = Math.min(r.width / SC.src.width, r.height / SC.src.height), ox = (r.width - SC.src.width * k) / 2, oy = (r.height - SC.src.height * k) / 2;
   SC.view = { k, ox, oy };
   c.drawImage(SC.src, ox, oy, SC.src.width * k, SC.src.height * k);
@@ -1666,8 +1757,9 @@ function scanProcess(src, quad, curve, userCurve, mode, det, manual) {
   quad = quad || scanFullQuad(src.width, src.height); curve = curve || curveZero();
   const side = scanTargetSide(src, quad);
   if (manual) { // rectángulo manual: recorte tal cual (una captura de pantalla ya está derecha)
-    const crop = scanWarp(src, quad, side, curveZero()), res = scanClean(crop, mode || 'clean');
-    res.flatSrc = crop; res.flatMode = mode || 'clean';
+    const crop = scanWarp(src, quad, side, curveZero()), res = scanClean(crop, 'clean');
+    res.flatSrc = crop; res.flatMode = 'clean';
+    if (scanModeOf(mode) !== 'clean') res.view = scanLook(crop, scanModeOf(mode));
     return res;
   }
   let warped = scanWarp(src, quad, side, curve), used = curve;
@@ -1693,8 +1785,10 @@ function scanProcess(src, quad, curve, userCurve, mode, det, manual) {
   let level = scanDeskew(warped).canvas; T.push(performance.now()); // gira el texto si viene inclinado
   const pre = level; level = scanDewarp(level, 3); T.push(performance.now()); // endereza cada renglón (papel arrugado), hasta 3 pasadas
   let straight = level; for (let i = 0; i < 4; i++) { const nx = scanStraighten(straight); if (nx === straight) break; straight = nx; } T.push(performance.now()); // endereza renglones (hasta 4 pasadas, solo si mejora)
-  const res = scanClean(straight, mode || 'clean'); T.push(performance.now()); res.canvas = scanTrim(res.canvas);
-  res.flatSrc = pre; res.flatMode = mode || 'clean'; // lectura de respaldo: sin enderezar renglones y con la otra limpieza
+  const res = scanClean(straight, 'clean'); T.push(performance.now()); // la lectura siempre usa la versión mejorada
+  const box = scanTrimBox(res.canvas); res.canvas = scanCropBox(res.canvas, box);
+  if (scanModeOf(mode) !== 'clean') res.view = scanCropBox(scanLook(straight, scanModeOf(mode)), box); // el acabado elegido, con el mismo recorte
+  res.flatSrc = pre; res.flatMode = 'clean'; // lectura de respaldo: sin enderezar renglones y con la otra limpieza
   if (typeof window !== 'undefined' && window.SCAN_DEBUG) window.__scanT = { deskew: Math.round(T[1] - T[0]), dewarp: Math.round(T[2] - T[1]), straighten: Math.round(T[3] - T[2]), clean: Math.round(T[4] - T[3]) };
   return res;
 }
@@ -2030,7 +2124,7 @@ async function scanFinish() {
     const res = scanProcess(SC.src, SC.quad, SC.curve, SC.userCurve, SC.mode, moved || SC.userCurve || SC.manual ? null : SC.det, SC.manual);
     const done = SC.onDone, src = SC.src, quad = SC.quad.map(p => p.slice()), curve = JSON.parse(JSON.stringify(SC.curve)), mode = SC.mode, userCurve = SC.userCurve, manual = !!SC.manual;
     closeScanner();
-    if (done) await done({ canvas: res.canvas, src, quad, curve, userCurve, manual, mode, fingers: res.fingers, charH: res.charH, flatSrc: res.flatSrc, flatMode: res.flatMode });
+    if (done) await done({ canvas: res.view || res.canvas, ocrCanvas: res.canvas, src, quad, curve, userCurve, manual, mode, fingers: res.fingers, charH: res.charH, flatSrc: res.flatSrc, flatMode: res.flatMode });
   } catch (e) { toast('No se pudo procesar la foto. Intenta de nuevo.'); if (btn) { btn.disabled = false; btn.innerHTML = 'Usar'; } }
 }
 document.addEventListener('click', e => {
@@ -2041,9 +2135,13 @@ document.addEventListener('click', e => {
   if (a === 'shot') scanShot(SC.last);
   if (a === 'paste' && typeof receiptPaste === 'function') receiptPaste();
   if (a === 'retake') { const cb = SC.onDone; openScanner(cb); if (typeof dropDraftSrc === 'function') dropDraftSrc(); }
-  if (a === 'rotate') { SC.det = null; SC.autoQuad = null; SC.autoInit = null; const r = scanRotate(SC.src, SC.quad, SC.curve); SC.src = r.canvas; SC.quad = r.quad; SC.curve = r.curve; if (SC.manual) scanSetRect(sQuadBox(SC.quad)); drawEditor(); }
+  if (a === 'rotate') { SC.det = null; SC.autoQuad = null; SC.autoInit = null; const r = scanRotate(SC.src, SC.quad, SC.curve); SC.src = r.canvas; SC.quad = r.quad; SC.curve = r.curve; if (SC.manual) scanSetRect(sQuadBox(SC.quad)); drawEditor(); scanPreviewSoon(); }
   if (a === 'manual') scanToggleManual();
-  if (a === 'mode') { SC.mode = b.dataset.v; S.settings.scanMode = SC.mode; save(); $$('[data-sc="mode"]', SC.el).forEach(x => x.setAttribute('aria-pressed', String(x.dataset.v === SC.mode))); }
+  if (a === 'mode') {
+    const v = scanModeOf(b.dataset.v);
+    if (v === SC.mode) scanBig(!SC.big); // tocar otra vez el acabado elegido: verlo en grande (o volver al recorte)
+    else { SC.mode = v; S.settings.scanMode = v; save(); scanEditorUI(); if (SC.big) drawEditor(); }
+  }
   if (a === 'done') scanFinish();
 });
 document.addEventListener('change', async e => {
@@ -2052,7 +2150,7 @@ document.addEventListener('change', async e => {
   try { const cv = await imageFileToCanvas(f, 4200); stopCamera(); scanEditor(cv, null, null, false, f.type === 'image/png'); } // PNG = captura de pantalla: empieza con el rectángulo manual
   catch (er) { toast('No se pudo abrir la imagen.'); }
 });
-window.addEventListener('resize', () => { if (SC.el && $('.sc-edit', SC.el)) drawEditor(); });
+window.addEventListener('resize', () => { if (SC.el && $('.sc-edit', SC.el)) { drawEditor(); scanPaintLooks(); } });
 document.addEventListener('visibilitychange', () => {
   if (!SC.el) return;
   const cam = !!$('video', SC.el);
