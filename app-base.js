@@ -1,7 +1,8 @@
 /* WalletWeb — base: estado, almacenamiento local, utilidades de interfaz, bloqueo. */
 'use strict';
 const C = window.WWCore;
-const APP_VERSION = '1.42.0';
+const APP_VERSION = '1.43.0';
+let OFFLINE_ST = null; // estado de lo guardado para usar sin conexión (lo informa sw.js)
 const IN_FRAME = (() => { try { return window.self !== window.top; } catch (e) { return true; } })();
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
@@ -511,8 +512,9 @@ async function passkeyRegister() {
       challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { name: 'WalletWeb' },
       user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'walletweb', displayName: 'WalletWeb' },
       pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
-      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' }, timeout: 60000, attestation: 'none' } });
-    S.settings.passkey = { id: C.b64(new Uint8Array(cred.rawId)), createdAt: new Date().toISOString(), device: deviceLabel() };
+      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' }, hints: ['client-device'], timeout: 60000, attestation: 'none' } });
+    let transports = []; try { transports = (cred.response.getTransports ? cred.response.getTransports() : []).filter(t => typeof t === 'string' && /^[a-z-]{1,20}$/.test(t)).slice(0, 6); } catch (e) { /* */ }
+    S.settings.passkey = { id: C.b64(new Uint8Array(cred.rawId)), createdAt: new Date().toISOString(), device: deviceLabel(), transports };
     audit('security.passkey_added', 'security', null, 'Passkey registrada en ' + deviceLabel()); save();
     toast('Desbloqueo del dispositivo activado');
     return true;
@@ -523,7 +525,10 @@ async function passkeyUnlock(silent) {
   if (pkBusy || !S.settings.passkey) return;
   pkBusy = true;
   try {
-    const a = await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), allowCredentials: [{ type: 'public-key', id: C.unb64(S.settings.passkey.id) }], userVerification: 'required', timeout: 60000 } });
+    // Solo la llave de este teléfono (sin ofrecer otro dispositivo ni llaves de seguridad): la ventana del sistema queda lo más corta posible
+    const cred = { type: 'public-key', id: C.unb64(S.settings.passkey.id) }, tr = S.settings.passkey.transports;
+    if (Array.isArray(tr) && tr.length) cred.transports = tr;
+    const a = await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), allowCredentials: [cred], userVerification: 'required', hints: ['client-device'], timeout: 60000 } });
     const ad = new Uint8Array(a.response.authenticatorData);
     if ((ad[32] & 0x04) === 0) throw new Error('uv');
     unlock();

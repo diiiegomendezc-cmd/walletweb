@@ -1526,6 +1526,7 @@ function scanEditor(canvas, quad, curve, userCurve, manual) {
   SC.curve = curve ? JSON.parse(JSON.stringify(curve)) : curveZero(); SC.userCurve = !!userCurve;
   if (!manual) SC.autoInit = { quad: SC.quad.map(p => p.slice()), curve: JSON.parse(JSON.stringify(SC.curve)) };
   if (SC.manual) scanSetRect(quad ? sQuadBox(SC.quad) : scanStartRect());
+  if (typeof saveDraftSrc === 'function' && typeof useScan === 'function' && SC.onDone === useScan) saveDraftSrc(canvas, SC.manual);
   SC.el.innerHTML = `<div class="sc-top"><button class="sc-btn" data-sc="retake" aria-label="Repetir">${ic('left')}</button><div class="sc-title">Ajusta el recorte</div><button class="sc-btn" data-sc="rotate" aria-label="Rotar">${ic('repeat')}</button></div>
     <div class="sc-stage"><canvas class="sc-edit" aria-label="Foto con el recorte. Arrastra las esquinas para ajustarlo."></canvas></div>
     <div class="sc-hint"></div>
@@ -2035,11 +2036,11 @@ async function scanFinish() {
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-sc]'); if (!b || !SC.el || !SC.el.contains(b)) return;
   const a = b.dataset.sc;
-  if (a === 'close') closeScanner();
+  if (a === 'close') { closeScanner(); if (typeof dropDraftSrc === 'function') dropDraftSrc(); }
   if (a === 'auto') { SC.auto = !SC.auto; S.settings.scanAuto = SC.auto; save(); b.setAttribute('aria-pressed', String(SC.auto)); SC.stable = 0; const h = $('.sc-hint', SC.el); if (h) h.textContent = 'Pon la tirilla estirada sobre una superficie oscura. ' + (SC.auto ? 'Se toma sola cuando la detecta quieta.' : 'Toca el botón para tomarla.'); }
   if (a === 'shot') scanShot(SC.last);
   if (a === 'paste' && typeof receiptPaste === 'function') receiptPaste();
-  if (a === 'retake') { const cb = SC.onDone; openScanner(cb); }
+  if (a === 'retake') { const cb = SC.onDone; openScanner(cb); if (typeof dropDraftSrc === 'function') dropDraftSrc(); }
   if (a === 'rotate') { SC.det = null; SC.autoQuad = null; SC.autoInit = null; const r = scanRotate(SC.src, SC.quad, SC.curve); SC.src = r.canvas; SC.quad = r.quad; SC.curve = r.curve; if (SC.manual) scanSetRect(sQuadBox(SC.quad)); drawEditor(); }
   if (a === 'manual') scanToggleManual();
   if (a === 'mode') { SC.mode = b.dataset.v; S.settings.scanMode = SC.mode; save(); $$('[data-sc="mode"]', SC.el).forEach(x => x.setAttribute('aria-pressed', String(x.dataset.v === SC.mode))); }
@@ -2052,7 +2053,12 @@ document.addEventListener('change', async e => {
   catch (er) { toast('No se pudo abrir la imagen.'); }
 });
 window.addEventListener('resize', () => { if (SC.el && $('.sc-edit', SC.el)) drawEditor(); });
-document.addEventListener('visibilitychange', () => { if (document.hidden) closeScanner(); });
+document.addEventListener('visibilitychange', () => {
+  if (!SC.el) return;
+  const cam = !!$('video', SC.el);
+  if (document.hidden) { if (cam) stopCamera(); } // el recorte (foto ya tomada) se queda abierto
+  else if (cam && !SC.stream) startCamera();
+});
 
 
 /* ---------- Visor de la factura (pantalla completa, con zoom) ---------- */

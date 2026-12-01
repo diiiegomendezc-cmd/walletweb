@@ -316,6 +316,7 @@ const ACT = {
     await closeSheet(true); securitySheet(); toast('PIN guardado');
   },
   passkeyAdd: async () => { if (await passkeyRegister()) { await closeSheet(true); securitySheet(); } },
+  passkeyRedo: async () => { if (!(await reauth('Confirma para volver a registrar el desbloqueo del dispositivo.'))) return; if (await passkeyRegister()) { audit('security.passkey_renewed', 'security', null, 'Passkey registrada de nuevo'); save(); await closeSheet(true); securitySheet(); } },
   passkeyRemove: async () => { if (!(await reauth('Confirma para quitar el desbloqueo del dispositivo.'))) return; S.settings.passkey = null; audit('security.passkey_removed', 'security', null, 'Passkey eliminada'); save(); await closeSheet(true); securitySheet(); },
   quickAcc: el => {
     const inst = el.dataset.v;
@@ -657,7 +658,7 @@ async function importRun() {
 async function clearProfileData(id = PROFILE.id, txs = S.transactions) {
   clearTimeout(saveTimer);
   const keys = (await Store.keys()) || [], ids = new Set(txs.map(t => t.id));
-  for (const k of keys) { const ks = String(k); if (ks === stateKey(id) || ks.startsWith(snapPrefix(id)) || ((ks.startsWith('rcpt:') || ks.startsWith('rcptthumb:')) && ids.has(ks.split(':')[1]))) await Store.del(k); }
+  for (const k of keys) { const ks = String(k); if (ks === stateKey(id) || ks === 'draftrcpt:' + id || ks === 'draftsrc:' + id || ks.startsWith(snapPrefix(id)) || ((ks.startsWith('rcpt:') || ks.startsWith('rcptthumb:')) && ids.has(ks.split(':')[1]))) await Store.del(k); }
   try { localStorage.removeItem(mirrorKey(id)); } catch (e) { /* */ }
 }
 async function wipeAll() {
@@ -884,8 +885,40 @@ async function init() {
   if (typeof driveBoot === 'function') driveBoot();
   try { if (navigator.storage?.persist) navigator.storage.persist(); } catch (e) { /* */ }
   if (!IN_FRAME && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-    navigator.serviceWorker.register('./sw.js').catch(() => { /* la app funciona igual sin SW */ });
+    swSetup();
   }
+}
+/* ---------- Sin conexión: la app y el lector de facturas quedan guardados en el teléfono ---------- */
+let swUpdateReady = false;
+function swSetup() {
+  const sw = navigator.serviceWorker, hadCtl = !!sw.controller;
+  sw.register('./sw.js').then(() => swAsk('warm')).catch(() => { /* la app funciona igual sin SW */ });
+  sw.addEventListener('message', e => { if (e.data?.type === 'offline-status') { OFFLINE_ST = e.data.status; paintOffline(); if (OFFLINE_ST.warming || !OFFLINE_ST.ocr) setTimeout(() => swAsk('status'), 2500); } });
+  // Versión nueva: la app abre al instante con la guardada y la nueva queda lista para la próxima vez
+  sw.addEventListener('controllerchange', () => {
+    swAsk('warm');
+    if (!hadCtl || swUpdateReady) return;
+    swUpdateReady = true;
+    toast('Hay una versión nueva de WalletWeb.', 'Actualizar', () => location.reload(), 10000);
+  });
+  window.addEventListener('online', () => swAsk('warm'));
+  // Al salir de la app sin nada abierto, se aplica la versión nueva sin interrumpir
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden || !swUpdateReady) return;
+    setTimeout(() => { if (document.hidden && !D && !SC.el && !sheets.length) location.reload(); }, 500);
+  });
+}
+function swAsk(type) { if (!('serviceWorker' in navigator)) return; navigator.serviceWorker.ready.then(r => { if (r.active) r.active.postMessage({ type }); }).catch(() => {}); }
+function paintOffline() {
+  const el = $('#offlineSt'); if (!el) return;
+  el.textContent = offlineText();
+}
+function offlineText() {
+  const st = OFFLINE_ST;
+  if (!st) return '';
+  if (st.shell && st.ocr) return ' · lista para usar sin conexión';
+  if (!navigator.onLine) return ' · sin conexión: el lector de facturas se descarga cuando vuelva la señal';
+  return ` · descargando para usar sin conexión (${st.ocrDone}/${st.ocrTotal})`;
 }
 // Los archivos que se cargan después de este (gráficos, efectos, préstamos, colores, perfiles, Drive) deben estar listos antes de
 // dibujar: si la base de datos abría más rápido que el navegador cargaba esos archivos, el Inicio fallaba y se veía "sin datos".

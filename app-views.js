@@ -287,6 +287,7 @@ function vPrestamos() {
 }
 function settingsRow(icon, label, value, act, v) { return `<button class="row-item" data-act="${act}" ${v ? `data-v="${esc(v)}"` : ''}><span class="ico">${ic(icon, 'sm')}</span><span class="grow"><span class="t">${esc(label)}</span>${value ? `<span class="s">${value}</span>` : ''}</span>${ic('right', 'sm')}</button>`; }
 function vAjustes() {
+  if (typeof swAsk === 'function') setTimeout(() => swAsk('status'), 0);
   const st = S.settings;
   const lastB = st.lastBackupAt ? 'Última: ' + esc(fdt(st.lastBackupAt)) : '<span class="warn">Nunca</span>';
   return `
@@ -319,7 +320,7 @@ function vAjustes() {
       <div class="field"><label for="bm">Compras a cuotas en presupuestos</label><select id="bm" class="input" data-bind="settings.budgetMode">${optionList([['installment', 'Cada cuota en su mes (recomendado)'], ['purchase', 'Todo en la fecha de compra']], st.budgetMode)}</select><p class="hint">El Inicio muestra siempre ambas vistas: compromiso total y flujo mensual.</p></div>
       <div class="field" style="margin:0"><label for="wp">Alerta de presupuesto al</label><select id="wp" class="input" data-bind="settings.warnPct">${optionList([[70, '70 %'], [75, '75 %'], [80, '80 %'], [85, '85 %'], [90, '90 %']].map(([a, b]) => [String(a), b]), String(st.warnPct))}</select></div></div>
     ${sectionH('Zona delicada')}<div class="list">${settingsRow('trash', 'Borrar todos los datos de este dispositivo', 'Requiere desbloqueo y confirmación escrita', 'wipeAll')}</div>
-    <p class="muted tiny" style="text-align:center;margin:18px 0">WalletWeb ${APP_VERSION} · datos guardados solo en este dispositivo${Store.ok ? '' : ' · almacenamiento no disponible'}</p>`;
+    <p class="muted tiny" style="text-align:center;margin:18px 0">WalletWeb ${APP_VERSION} · datos guardados solo en este dispositivo${Store.ok ? '' : ' · almacenamiento no disponible'}<span id="offlineSt">${typeof offlineText === 'function' ? esc(offlineText()) : ''}</span></p>`;
 }
 function appearanceCard() {
   const st = S.settings, g = Object.assign({}, GLASS_DEFAULT, st.glass || {});

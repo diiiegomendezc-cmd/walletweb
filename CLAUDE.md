@@ -23,7 +23,7 @@ Antes de cambiar algo grande, lee `PROJECT_STATUS.md` (decisiones y límites) y 
 | `app-main.js` | Acciones (`ACT`, delegadas por `data-act`), migraciones (`migrate`), datos de demostración |
 | `app-drive.js` | Facturas en Google Drive: conexión (`S.settings.drive`, clave, URL `/exec`), lo que ya está en Drive (`S.driveFiles`, aparte del movimiento), sincronización una a la vez (subir, mover/renombrar, papelera), hoja de Ajustes y estado del comprobante. Envuelve `save` para revisar unos segundos después. Se carga al final |
 | `styles.css` | Estilo "liquid glass" monocromático |
-| `sw.js` | Service worker (caché del shell). **Subir `VERSION` en cada entrega** |
+| `sw.js` | Service worker: abre primero lo guardado (rápido y sin red) y se actualiza en segundo plano; descarga el lector de facturas en una caché aparte (`VENDOR`) que no se borra con cada versión. **Subir `VERSION` en cada entrega**; `VENDOR` solo si cambia `vendor/tesseract` |
 | `vendor/` | Leaflet y Tesseract.js (con `spa.traineddata.gz`) locales |
 | `tests/core.test.cjs` | Pruebas del núcleo (incluye el programa de Apps Script con el Drive simulado de `tests/drive-mock.cjs`) |
 | `tools/drivelab/` | Prueba de punta a punta de Drive con un "Google" local (HTTPS, redirección y CORS reales). Ver su README |

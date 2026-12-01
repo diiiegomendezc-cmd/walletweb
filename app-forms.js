@@ -30,16 +30,72 @@ function draftFromTx(t) {
 }
 function openTxForm(over, fromTx) {
   if (fromTx) D = draftFromTx(fromTx);
-  else if (S.draft && !over) { D = newDraft(S.draft); toast('Recuperamos el borrador que dejaste sin guardar.', 'Descartar', () => { S.draft = null; save(); closeAllSheets(); openTxForm(); }); }
-  else D = newDraft(over);
+  else if (S.draft && !over) { D = newDraft(S.draft); toast('Recuperamos el borrador que dejaste sin guardar.', 'Descartar', () => { S.draft = null; save(); clearDraftReceipt(); closeAllSheets(); openTxForm(); }); restoreDraftReceipt(D); }
+  else { D = newDraft(over); clearDraftReceipt(); }
   D._orig = fromTx ? JSON.stringify(stripD(D)) : JSON.stringify(stripD(newDraft()));
   openSheet({ id: 'tx', title: fromTx ? 'Editar movimiento' : 'Nuevo movimiento', body: txFormBody(), footer: txFooter(),
-    dirty: () => D && JSON.stringify(stripD(D)) !== D._orig, onClose: () => { if (D && !D.id) { S.draft = null; save(); } D = null; } });
+    dirty: () => D && JSON.stringify(stripD(D)) !== D._orig, onClose: () => { if (D && !D.id) { S.draft = null; save(); clearDraftReceipt(); } D = null; } });
   updateTxLive();
 }
 function txFooter() { return `<button class="btn primary" data-act="txSave">${ic('check', 'sm')} ${D.id ? 'Guardar cambios' : 'Guardar'}</button>`; }
 function rerenderTx() { const s = sheets.find(x => x.id === 'tx'); if (s) { s.setBody(txFormBody()); updateTxLive(); loadThumb(); const n = $('#note.db-text'); if (n) { n.style.height = 'auto'; n.style.height = n.scrollHeight + 'px'; } $$('.it-name').forEach(fitName); } persistDraft(); }
-function persistDraft() { if (D && !D.id) { S.draft = stripD(D); save(); } }
+function persistDraft() { if (D && !D.id) { S.draft = stripD(D); save(); scheduleDraftReceipt(); } }
+/* ---------- La foto del borrador también se guarda ----------
+   Si la app se cierra (o el iPhone la saca de memoria) antes de tocar Guardar, al volver se recupera el movimiento
+   con su factura. También la foto que estaba en el recorte, sin terminar. Solo en este dispositivo y en este perfil. */
+const draftRcptKey = () => 'draftrcpt:' + PROFILE.id, draftSrcKey = () => 'draftsrc:' + PROFILE.id;
+let draftRcptTimer = null, draftRcptSig = null;
+function scheduleDraftReceipt() { if (!D || D.id) return; const me = D; clearTimeout(draftRcptTimer); draftRcptTimer = setTimeout(() => saveDraftReceipt(me), 300); }
+async function saveDraftReceipt(me) {
+  if (D !== me || me.id || me._scanBusy) return;
+  const ocrDone = !me.ocr || me.ocr.state !== 'running';
+  const sig = [me.receiptBlob, me._scan && me._scan.src, ocrDone];
+  if (draftRcptSig && sig.every((x, i) => x === draftRcptSig[i])) return;
+  draftRcptSig = sig;
+  if (!me.receiptBlob) { await Store.del(draftRcptKey()); return; }
+  let src = null;
+  if (me._scan?.src) { src = me._scanSrcFor === me._scan.src ? me._scanSrcBlob : await canvasToBlob(me._scan.src, 'image/jpeg', 0.9); me._scanSrcBlob = src; me._scanSrcFor = me._scan.src; }
+  if (D !== me) return;
+  await Store.set(draftRcptKey(), { at: Date.now(), blob: me.receiptBlob, meta: me.receiptMeta, thumb: me._thumbBlob || null, jpeg: me._scanJpeg || null, size: me._scanSize || null, words: me._pdfWords || null,
+    charH: me._scanCharH || 0, scan: me._scan ? { quad: me._scan.quad, curve: me._scan.curve, userCurve: !!me._scan.userCurve, manual: !!me._scan.manual } : null, src, ocrDone });
+  Store.del(draftSrcKey()); // ya quedó en la factura
+}
+function clearDraftReceipt() { clearTimeout(draftRcptTimer); draftRcptSig = null; Store.del(draftRcptKey()); Store.del(draftSrcKey()); }
+// La foto que está en el recorte (aún sin "Listo"): se guarda aparte por si la app se cierra en ese momento
+let draftSrcTimer = null;
+function saveDraftSrc(canvas, manual) {
+  if (!D || D.id || !canvas) return;
+  const me = D; clearTimeout(draftSrcTimer);
+  draftSrcTimer = setTimeout(async () => {
+    if (D !== me || !SC.el || SC.src !== canvas) return;
+    const b = await canvasToBlob(canvas, 'image/jpeg', 0.9);
+    if (D === me && SC.el && SC.src === canvas) { if (!S.draft) persistDraft(); await Store.set(draftSrcKey(), { at: Date.now(), src: b, manual: !!manual, hash: me._srcHash || null }); }
+  }, 400);
+}
+function dropDraftSrc() { clearTimeout(draftSrcTimer); if (D && !D.id) Store.del(draftSrcKey()); }
+async function restoreDraftReceipt(me) {
+  const [r, p] = await Promise.all([Store.get(draftRcptKey()), Store.get(draftSrcKey())]);
+  if (D !== me) return;
+  try {
+    if (r && r.blob) {
+      Object.assign(me, { receiptBlob: r.blob, receiptMeta: r.meta, _thumbBlob: r.thumb || null, _scanJpeg: r.jpeg || null, _scanSize: r.size || null, _pdfWords: r.words || null, _scanCharH: r.charH || 0, removeReceipt: false, more: true });
+      if (r.thumb) me._thumbUrl = URL.createObjectURL(r.thumb);
+      if (r.src && r.scan) { const cv = await imageFileToCanvas(r.src, 100000); me._scan = Object.assign({ src: cv }, r.scan); me._scanSrcBlob = r.src; me._scanSrcFor = cv; }
+      if (r.jpeg) me._ocrFile = await imageFileToCanvas(r.jpeg, 100000); else if ((r.meta?.type || '').startsWith('image/')) me._ocrFile = r.blob;
+      if (D !== me) return;
+      draftRcptSig = [me.receiptBlob, me._scan && me._scan.src, !!r.ocrDone];
+      if (!r.ocrDone && me._ocrFile && (me.type === 'expense' || me.type === 'income')) runOcr(me._ocrFile, me._scanCharH, null); else rerenderTx();
+      return;
+    }
+    if (p && p.src && !me.receiptBlob && !SC.el) {
+      const cv = await imageFileToCanvas(p.src, 100000);
+      if (D !== me || SC.el) return;
+      me._srcHash = p.hash || null;
+      toast('Recuperamos la foto que estabas recortando.');
+      openScanner(useScan, { canvas: cv, manual: p.manual });
+    }
+  } catch (e) { /* si no se puede abrir, queda el borrador sin la foto */ }
+}
 function txFormBody() {
   const d = D, accs = activeAccounts();
   const kind = d.type === 'income' ? 'income' : 'expense';
@@ -1104,7 +1160,9 @@ function securitySheet() {
       <div class="grid2"><input class="input" id="pin1" type="password" inputmode="numeric" maxlength="6" placeholder="Nuevo PIN (4–6)" autocomplete="new-password" aria-label="Nuevo PIN"><input class="input" id="pin2" type="password" inputmode="numeric" maxlength="6" placeholder="Repetir" autocomplete="new-password" aria-label="Repetir PIN"></div>
       <button class="btn block" style="margin-top:10px" data-act="pinSave">${st.pin ? 'Cambiar PIN' : 'Crear PIN'}</button><div id="pinErr" class="err" role="alert"></div></div>
     <div class="card"><b>Desbloqueo del dispositivo (passkey)</b><p class="muted small">Usa Face ID, Touch ID, huella o Windows Hello si tu dispositivo lo permite. WalletWeb nunca recibe datos biométricos. El PIN sigue siendo la alternativa.</p>
-      ${st.passkey ? `<p class="small">Activo desde ${esc(fdt(st.passkey.createdAt))} · ${esc(st.passkey.device || '')}</p><button class="btn block" data-act="passkeyRemove">Quitar passkey</button>` : `<button class="btn block" data-act="passkeyAdd" ${st.pin ? '' : 'disabled'}>${ic('face', 'sm')} Activar</button>${st.pin ? '' : '<p class="hint">Primero crea un PIN.</p>'}`}</div>
+      ${st.passkey ? `<p class="small">Activo desde ${esc(fdt(st.passkey.createdAt))} · ${esc(st.passkey.device || '')}</p>
+        <p class="hint" style="margin:0 0 10px">¿Al desbloquear aparece una ventana de Google? Es porque la llave quedó guardada en el Gestor de contraseñas de Google. Toca <b>Volver a registrar</b> y, cuando el iPhone pregunte dónde guardarla, elige <b>Contraseñas</b> (de Apple): así solo aparece Face ID. La ventana pequeña del sistema siempre sale; una app web no puede quitarla.</p>
+        <div class="grid2"><button class="btn" data-act="passkeyRedo">${ic('face', 'sm')} Volver a registrar</button><button class="btn" data-act="passkeyRemove">Quitar passkey</button></div>` : `<button class="btn block" data-act="passkeyAdd" ${st.pin ? '' : 'disabled'}>${ic('face', 'sm')} Activar</button>${st.pin ? '' : '<p class="hint">Primero crea un PIN.</p>'}`}</div>
     <div class="card"><div class="field"><label for="lm">Bloquear tras inactividad</label><select id="lm" class="input" data-bind="settings.lockMinutes">${optionList([1, 2, 5, 10, 15].map(n => [String(n), n + (n === 1 ? ' minuto' : ' minutos')]), String(st.lockMinutes))}</select><p class="hint">No se puede desactivar.</p></div>
       ${sw('settings.lockOnHide', st.lockOnHide, 'Bloquear al salir de la app', 'Oculta importes de inmediato al cambiar de app')}
       ${sw('settings.privacy', st.privacy, 'Modo privacidad', 'Difumina importes y gráficos (también con el ícono del ojo)')}
