@@ -570,9 +570,9 @@ async function txSave() {
   const items = d.type === 'expense' ? d.items.filter(it => String(it.name).trim()).map(it => { const q = itemQty(it) || 1, u = C.evalAmount(it.unit) || 0; return { name: String(it.name).trim().slice(0, 80), qty: q, unitPrice: u, total: q * u }; }) : [];
   const lendTo = isLendDraft() ? d.people[d.people.length - 1] : null;
   if (isLendDraft() && !personById(lendTo)) { $('.lend-box')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return err('Elige a quién le prestaste el dinero.'); }
-  const loan = d.type === 'income' && !d.id && d.loanMode ? loanById(d.loanId) : null;
-  const alloc = loan ? C.allocatePayment(loan, amount) : null;
-  if (alloc?.error) return err(alloc.error);
+  const loanPid = d.type === 'income' && !d.id && d.loanMode ? curLoanPid() : '';
+  const plan = loanPid ? loanPayPlan(loanPid, 'given', d.loanId, amount) : null; // a un préstamo o a toda la deuda de la persona
+  if (plan?.error) return err(plan.error);
   const dupRef = refDuplicate(d.reference, d.id);
   if (dupRef && !(await confirmDialog(`La referencia "${d.reference.trim()}" ya está registrada en ${txTitle(dupRef)} (${fdShort(dupRef.date)}, ${C.formatMoney(dupRef.amount)}). ¿Guardar de todos modos?`, { title: 'Referencia repetida', confirmText: 'Guardar' }))) return;
   const prevTx = d.id ? txById(d.id) : null;
@@ -618,11 +618,10 @@ async function txSave() {
     Object.assign(tx, { type: 'loan_out', loanId: newLoan.id, personId: lendTo, nature: null, split: null, installments: null, source: tx.source === 'manual' ? 'loan' : tx.source });
     audit('loan.created', 'loan', newLoan.id, `Préstamo entregado a ${personName(lendTo)} por ${C.formatMoney(amount)}`);
   }
-  if (loan) {
-    Object.assign(tx, { type: 'repay_in', categoryId: null, subcategoryId: null, nature: null, loanId: loan.id, personId: loan.personId, interest: alloc.interest, capital: alloc.capital, source: tx.source === 'manual' ? 'loan' : tx.source });
-    loan.payments = loan.payments || [];
-    loan.payments.push({ id: uid(), date: tx.date, amount, interest: alloc.interest, capital: alloc.capital, accountId: tx.accountId, txId: tx.id, note: tx.note });
-    audit('loan.payment', 'loan', loan.id, `Abono de ${C.formatMoney(amount)} recibido de ${personName(loan.personId)}${tx.receipt ? ' (con soporte)' : ''}`);
+  if (plan) {
+    Object.assign(tx, { type: 'repay_in', categoryId: null, subcategoryId: null, nature: null, source: tx.source === 'manual' ? 'loan' : tx.source });
+    applyLoanPlan(tx, plan);
+    audit('loan.payment', 'loan', tx.loanId, `Abono de ${C.formatMoney(amount)} recibido de ${personName(tx.personId)}${plan.parts.length > 1 ? ` repartido en ${plan.parts.length} préstamos` : ''}${tx.receipt ? ' (con soporte)' : ''}`);
   }
   if (prevTx) {
     const idx = S.transactions.findIndex(t => t.id === prevTx.id);
@@ -636,7 +635,7 @@ async function txSave() {
   S.draft = null; D._orig = JSON.stringify(stripD(D));
   save(); await closeSheet(true); render();
   if (newLoan) { toast(`Préstamo a ${personName(newLoan.personId)} registrado`, 'Ver', () => loanDetail(newLoan.id)); return; }
-  if (loan) { toast(`Abono de ${personName(loan.personId)} guardado`, 'Deshacer', () => { const t = txById(tx.id); if (t) { S.transactions = S.transactions.filter(x => x.id !== tx.id); loan.payments = loan.payments.filter(p => p.txId !== tx.id); Store.del('rcpt:' + tx.id); Store.del('rcptthumb:' + tx.id); save(); render(); } }); return; }
+  if (plan) { toast(`Abono de ${personName(tx.personId)} guardado${plan.parts.length > 1 ? ` (${plan.parts.length} préstamos)` : ''}`, 'Deshacer', () => { if (txById(tx.id)) { undoLoanTx(tx.id); Store.del('rcpt:' + tx.id); Store.del('rcptthumb:' + tx.id); save(); render(); } }); return; }
   toast(isNew ? `${TYPES[tx.type]} guardado` : 'Cambios guardados', isNew ? 'Deshacer' : null, () => { const t = txById(tx.id); if (t) { t.deletedAt = new Date().toISOString(); save(); render(); } });
 }
 /* ---------- Pegar una captura de pantalla (sin guardarla en Fotos) ---------- */
@@ -765,7 +764,7 @@ function txDetail(id) {
       ${t.tags?.length ? `<dt>Etiquetas</dt><dd>${t.tags.map(x => `<span class="pill">${esc(x)}</span>`).join(' ')}</dd>` : ''}
       ${t.personId ? `<dt>Persona</dt><dd>${esc(personName(t.personId))}</dd>` : ''}
       ${t.people?.length ? `<dt>Personas</dt><dd>${esc(t.people.map(personName).join(', '))}</dd>` : ''}
-      ${t.type === 'repay_in' || t.type === 'repay_out' ? `<dt>Capital</dt><dd>${money(t.capital || 0)}</dd><dt>Interés</dt><dd>${money(t.interest || 0)}</dd>` : ''}
+      ${t.type === 'repay_in' || t.type === 'repay_out' ? `<dt>Capital</dt><dd>${money(t.capital || 0)}</dd><dt>Interés</dt><dd>${money(t.interest || 0)}</dd>${t.loanParts?.length > 1 ? t.loanParts.map(p => `<dt>· ${esc(loanById(p.loanId) ? loanName(loanById(p.loanId)) : 'Préstamo')}</dt><dd>${money(p.amount)}</dd>`).join('') : ''}` : ''}
       ${t.extras ? Object.entries(t.extras).filter(([k]) => k !== 'custom').map(([k, v]) => `<dt>${esc({ tip: 'Propina', tax: 'Impuestos', discount: 'Descuentos', shipping: 'Envío' }[k])}</dt><dd>${money(v)}</dd>`).join('') + (t.extras.custom || []).map(c => `<dt>${esc(c.label)}</dt><dd>${money(c.amount)}</dd>`).join('') : ''}
       ${t.type === 'expense' && t.merchant ? `<dt>Tienda</dt><dd>${esc(t.merchant)}</dd>` : ''}
       ${t.location || t.mapsUrl ? `<dt>${t.type === 'expense' ? 'Dónde es' : 'Ubicación'}</dt><dd>${esc(t.location)} ${linkA(t.mapsUrl, 'Abrir en Google Maps')}</dd>` : ''}
@@ -803,6 +802,7 @@ function linkedEdit(prev, tx) {
     if (v > max) return { error: 'Supera lo que te debía de ese gasto (' + C.formatMoney(max) + ').' };
     return { apply() { part.collected = base + v; } };
   }
+  if (prev.loanParts?.length > 1) return linkedEditSplit(prev, tx);
   const l = loanById(prev.loanId); if (!l) return { apply() {} };
   const isLoan = prev.type === 'loan_out' || prev.type === 'loan_in';
   const draft = Object.assign({}, l, isLoan ? { principal: v } : {}, { payments: (l.payments || []).map(p => p.txId === prev.id ? Object.assign({}, p, { amount: v, date: tx.date, accountId: tx.accountId, note: tx.note }) : p) });
@@ -811,7 +811,27 @@ function linkedEdit(prev, tx) {
   return { apply() {
     if (isLoan) { l.principal = v; l.startDate = tx.date; l.accountId = tx.accountId; }
     l.payments = re.payments;
-    for (const p of l.payments) { const pt = p.txId === tx.id ? tx : p.txId && txById(p.txId); if (pt) { pt.interest = p.interest; pt.capital = p.capital; } }
+    for (const id of new Set(l.payments.map(p => p.txId).filter(Boolean))) syncLoanTx(id === tx.id ? tx : txById(id));
+  } };
+}
+// Abono que se repartió entre varios préstamos de la misma persona: el valor nuevo se reparte otra vez, del más antiguo al más nuevo
+function linkedEditSplit(prev, tx) {
+  const v = tx.amount, loans = prev.loanParts.map(p => loanById(p.loanId)).filter(Boolean);
+  const bases = loans.map(l => Object.assign({}, l, { payments: (l.payments || []).filter(p => p.txId !== prev.id) }));
+  const r = C.distributePayment(bases, v);
+  if (r.error) return { error: r.error.replace('deuda total', 'deuda de esos préstamos') };
+  const next = [];
+  for (const b of bases) {
+    const part = r.parts.find(p => p.loanId === b.id), old = (loanById(b.id).payments || []).find(p => p.txId === prev.id);
+    const pays = part ? b.payments.concat(Object.assign({}, old || { id: uid() }, { amount: part.amount, date: tx.date, accountId: tx.accountId, note: tx.note, txId: prev.id })) : b.payments;
+    const re = C.reallocatePayments(Object.assign({}, b, { payments: pays }));
+    if (re.error) return { error: re.error };
+    next.push([loanById(b.id), re.payments]);
+  }
+  return { apply() {
+    const ids = new Set();
+    for (const [l, pays] of next) { l.payments = pays; pays.forEach(p => p.txId && ids.add(p.txId)); }
+    for (const id of ids) syncLoanTx(id === tx.id ? tx : txById(id));
   } };
 }
 async function txDelete(id) {
@@ -904,7 +924,9 @@ function loanDetail(id) {
   const l = loanById(id); if (!l) return;
   const s = C.loanSummary(l, today());
   let cum = 0;
+  const others = openLoansOf(l.personId, l.direction).filter(x => x.l.id !== l.id).length;
   openSheet({ id: 'loanD', title: (l.direction === 'given' ? 'Prestado a ' : 'Me prestó ') + personName(l.personId), body: `
+    ${others ? `<button class="lh-fix loan-also" data-act="loanPersonIn" data-id="${l.personId}" data-v="${l.direction}">${ic('user', 'sm')}<span>${l.direction === 'given' ? 'Te debe' : 'Le debes'} ${esc(C.formatMoney(C.sum(openLoansOf(l.personId, l.direction).map(x => x.s.balance))))} en ${loanCount(others + (s.balance > 0 && !l.statusOverride ? 1 : 0))}. Ver todo</span>${ic('right', 'sm')}</button>` : ''}
     <div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><div><div class="muted small">Saldo pendiente</div><div style="font-size:30px;font-weight:750">${money(s.balance)}</div></div><span class="pill ${LOAN_PILL[s.status]}">${LOAN_LABEL[s.status]}</span></div>
       <div style="margin:12px 0">${progress(s.total ? s.paid / s.total * 100 : 0, s.status === 'overdue' ? 'over' : '')}</div>
       <dl class="kv"><dt>Principal</dt><dd>${money(l.principal)}</dd>${l.interestMode !== 'none' ? `<dt>Tasa</dt><dd>${(l.rateBp / 100).toLocaleString('es-CO')} % mensual ${l.interestMode === 'simple' ? 'simple' : 'compuesto'}</dd>` : ''}<dt>Interés total</dt><dd>${money(s.interest)}</dd>
@@ -913,38 +935,54 @@ function loanDetail(id) {
       <dt>Cuenta</dt><dd>${esc(accById(l.accountId)?.name || '—')}</dd><dt>Desde</dt><dd>${esc(fdFull(l.startDate))}</dd></dl>${l.note ? `<p class="muted">${esc(l.note)}</p>` : ''}</div>
     ${sectionH('Cronograma')}<div class="card" style="padding:8px 14px"><table class="sched"><thead><tr><th>#</th><th>Fecha</th><th>Capital</th><th>Interés</th><th>Cuota</th></tr></thead><tbody>
       ${s.schedule.map(r => { cum += r.amount; return `<tr class="${cum <= s.paid ? 'paid' : ''}"><td>${r.k}</td><td>${esc(fdShort(r.due))}</td><td class="amt">${esc(C.formatMoney(r.capital))}</td><td class="amt">${esc(C.formatMoney(r.interest))}</td><td class="amt">${esc(C.formatMoney(r.amount))}</td></tr>`; }).join('')}</tbody></table></div>
-    ${sectionH('Abonos')}<div class="list">${(l.payments || []).length ? l.payments.slice().reverse().map(p => `<div class="row-item" ${p.txId && txById(p.txId) ? `data-act="txDetail" data-id="${p.txId}" role="button" tabindex="0" style="cursor:pointer"` : ''}><span class="ico">${ic(txById(p.txId)?.receipt ? 'clip' : 'coin')}</span><span class="grow"><span class="t">${esc(fdLong(p.date))}</span><span class="s">Capital ${esc(C.formatMoney(p.capital))} · interés ${esc(C.formatMoney(p.interest))} · ${esc(accById(p.accountId)?.name || '')}</span></span><span class="r">${money(p.amount)}</span></div>`).join('') : '<p class="muted small" style="padding:14px;margin:0">Sin abonos todavía.</p>'}</div>
+    ${sectionH('Abonos')}<div class="list">${(l.payments || []).length ? l.payments.slice().reverse().map(p => `<div class="row-item" ${p.txId && txById(p.txId) ? `data-act="txDetail" data-id="${p.txId}" role="button" tabindex="0" style="cursor:pointer"` : ''}><span class="ico">${ic(txById(p.txId)?.receipt ? 'clip' : 'coin')}</span><span class="grow"><span class="t">${esc(fdLong(p.date))}</span><span class="s">Capital ${esc(C.formatMoney(p.capital))} · interés ${esc(C.formatMoney(p.interest))} · ${esc(accById(p.accountId)?.name || '')}${txById(p.txId)?.loanParts?.length > 1 ? ' · parte de un abono de ' + esc(C.formatMoney(txById(p.txId).amount)) : ''}</span></span><span class="r">${money(p.amount)}</span></div>`).join('') : '<p class="muted small" style="padding:14px;margin:0">Sin abonos todavía.</p>'}</div>
     ${!l.statusOverride && s.balance > 0 ? `<div class="btn-row"><button class="btn" data-act="loanOverride" data-id="${l.id}" data-v="forgiven">Condonar</button><button class="btn" data-act="loanOverride" data-id="${l.id}" data-v="cancelled">Cancelar</button></div>` : (l.statusOverride ? `<button class="btn block" data-act="loanOverride" data-id="${l.id}" data-v="">Reactivar</button>` : '')}
     <p class="hint">La devolución de capital no se cuenta como ingreso en los reportes; solo el interés.</p>`,
     footer: s.balance > 0 && !l.statusOverride ? (l.direction === 'given' ? `<button class="btn primary" data-act="loanPayIncome" data-id="${l.id}">${ic('plus', 'sm')} Registrar abono con soporte</button>` : `<button class="btn primary" data-act="paymentForm" data-id="${l.id}">${ic('plus', 'sm')} Registrar abono</button>`) : '' });
 }
-function paymentForm(id) {
-  const l = loanById(id), s = C.loanSummary(l, today());
-  const def = Math.min(s.next?.amount || s.balance, s.balance);
-  openSheet({ id: 'pay', title: l.direction === 'given' ? 'Abono recibido' : 'Abono pagado', body: `
-    <div class="field"><label for="pa">Valor</label><input id="pa" class="input" inputmode="decimal" value="${def}" data-live="payPrev" data-id="${l.id}"></div>
-    <div class="field"><label for="pacc">${l.direction === 'given' ? '¿En qué cuenta lo recibiste?' : '¿Desde qué cuenta pagaste?'}</label><select id="pacc" class="input">${optionList(activeAccounts().map(a => [a.id, a.name]), '', 'Elegir cuenta…')}</select></div>
+function loanPersonIn(pid, dir) { closeAllSheets(); loanPerson(pid, dir); }
+// Abono desde la hoja (sobre todo para lo que tú debes): a un préstamo (id) o a toda la deuda con esa persona (pid)
+function paymentForm(id, pid, dir) {
+  const l0 = loanById(id); pid = pid || l0?.personId; dir = dir || l0?.direction || 'received';
+  const open = openLoansOf(pid, dir); if (!open.length) return;
+  const target = l0 ? l0.id : open.length === 1 ? open[0].l.id : '';
+  const def = target ? loanSuggestFor(target) : loanPersonOf(pid, dir)?.suggest || 0;
+  openSheet({ id: 'pay', title: dir === 'given' ? 'Abono recibido' : 'Abono pagado', body: `
+    <p class="muted" style="margin-top:0">${dir === 'given' ? 'Te debe' : 'Le debes a'} <b>${esc(personName(pid))}</b>: ${money(C.sum(open.map(x => x.s.balance)))}${open.length > 1 ? ' en ' + loanCount(open.length) : ''}</p>
+    ${open.length > 1 ? `<div class="field"><label for="ptg">Abonar a</label><select id="ptg" class="input" data-live="payPrev" data-pid="${pid}" data-dir="${dir}"><option value=""${target ? '' : ' selected'}>Toda la deuda (primero el préstamo más antiguo)</option>${open.map(({ l, s }) => `<option value="${l.id}"${l.id === target ? ' selected' : ''}>${esc(loanName(l))} · saldo ${esc(C.formatMoney(s.balance))}</option>`).join('')}</select></div>` : ''}
+    <div class="field"><label for="pa">Valor</label><input id="pa" class="input" inputmode="decimal" value="${def}" data-live="payPrev" data-pid="${pid}" data-dir="${dir}"></div>
+    <div class="field"><label for="pacc">${dir === 'given' ? '¿En qué cuenta lo recibiste?' : '¿Desde qué cuenta pagaste?'}</label><select id="pacc" class="input">${optionList(activeAccounts().map(a => [a.id, a.name]), '', 'Elegir cuenta…')}</select></div>
     <div class="field"><label for="pd">Fecha</label><input id="pd" type="date" class="input" value="${today()}"></div>
     <div class="field"><label for="pn">Nota</label><input id="pn" class="input" autocomplete="off"></div>
-    <div class="card flat small" id="payPrev"></div><div id="payErr" class="err" role="alert"></div>`, footer: `<button class="btn primary" data-act="paymentSave" data-id="${l.id}">Guardar abono</button>` });
-  payPreview(l.id);
+    <div class="card flat small loan-prev" id="payPrev" data-fixed="${target}"></div><div id="payErr" class="err" role="alert"></div>`, footer: `<button class="btn primary" data-act="paymentSave" data-pid="${pid}" data-v="${dir}" data-id="${target}">Guardar abono</button>` });
+  payPreview(pid, dir, target);
 }
-function payPreview(id) {
-  const l = loanById(id), v = C.evalAmount($('#pa')?.value), el = $('#payPrev'); if (!el) return;
-  const a = v ? C.allocatePayment(l, v) : null;
-  el.innerHTML = !a ? 'Escribe el valor.' : a.error ? `<span class="neg">${esc(a.error)}</span>` : `Se aplica <b>${esc(C.formatMoney(a.interest))}</b> a interés y <b>${esc(C.formatMoney(a.capital))}</b> a capital. Saldo después: <b>${esc(C.formatMoney(C.loanSummary(l, today()).balance - v))}</b>.`;
+function loanSuggestFor(id) { const s = C.loanSummary(loanById(id), today()); return Math.min(s.next?.amount || s.balance, s.balance); }
+function payTarget(fallback) { const sel = $('#ptg'); return sel ? sel.value : fallback || $('#payPrev')?.dataset.fixed || ''; }
+function payPreview(pid, dir, fallback) {
+  const el = $('#payPrev'); if (!el) return;
+  const tg = payTarget(fallback), inp = $('#pa'), v = C.evalAmount(inp?.value);
+  // Al cambiar "Abonar a", el valor sugerido sigue la elección (si no lo cambiaste a mano)
+  if (el.dataset.tg !== tg) {
+    const sug = tg ? loanSuggestFor(tg) : loanPersonOf(pid, dir)?.suggest || 0, prevSug = Number(el.dataset.sug || 0);
+    if (el.dataset.tg !== undefined && inp && (!v || v === prevSug)) inp.value = sug;
+    el.dataset.sug = sug; el.dataset.tg = tg;
+  }
+  const val = C.evalAmount(inp?.value);
+  el.innerHTML = !val ? 'Escribe el valor.' : loanPlanText(loanPayPlan(pid, dir, tg, val));
 }
-function paymentSave(id) {
-  const l = loanById(id), v = C.evalAmount($('#pa').value), acc = $('#pacc').value, date = $('#pd').value || today(), err = m => { $('#payErr').textContent = m; };
-  const a = v ? C.allocatePayment(l, v) : { error: 'Escribe un valor válido.' };
-  if (a.error) return err(a.error);
+function paymentSave(el) {
+  const pid = el.dataset.pid, dir = el.dataset.v, tg = payTarget(el.dataset.id), v = C.evalAmount($('#pa').value), acc = $('#pacc').value, date = $('#pd').value || today(), err = m => { $('#payErr').textContent = m; };
+  const plan = v ? loanPayPlan(pid, dir, tg, v) : { error: 'Escribe un valor válido.' };
+  if (plan.error) return err(plan.error);
   if (!accById(acc)) return err('Elige la cuenta.');
-  const tx = { id: uid(), idempotencyKey: uid(), type: l.direction === 'given' ? 'repay_in' : 'repay_out', amount: v, interest: a.interest, capital: a.capital, accountId: acc, personId: l.personId, loanId: l.id, date, time: C.nowTime(), status: 'confirmed', source: 'loan', currency: 'COP', note: $('#pn').value.trim(), tags: [], createdAt: new Date().toISOString(), version: 1 };
-  l.payments = l.payments || [];
-  l.payments.push({ id: uid(), date, amount: v, interest: a.interest, capital: a.capital, accountId: acc, txId: tx.id, note: tx.note });
+  const tx = { id: uid(), idempotencyKey: uid(), type: dir === 'given' ? 'repay_in' : 'repay_out', amount: v, accountId: acc, date, time: C.nowTime(), status: 'confirmed', source: 'loan', currency: 'COP', note: $('#pn').value.trim(), tags: [], createdAt: new Date().toISOString(), version: 1 };
+  applyLoanPlan(tx, plan);
   S.transactions.push(tx);
-  audit('loan.payment', 'loan', l.id, `Abono de ${C.formatMoney(v)} (${l.direction === 'given' ? 'recibido de' : 'pagado a'} ${personName(l.personId)})`);
-  save(); closeSheet(true); closeSheet(true); render(); loanDetail(l.id); toast('Abono registrado');
+  audit('loan.payment', 'loan', tx.loanId, `Abono de ${C.formatMoney(v)} (${dir === 'given' ? 'recibido de' : 'pagado a'} ${personName(pid)})${plan.parts.length > 1 ? ` repartido en ${plan.parts.length} préstamos` : ''}`);
+  save(); closeAllSheets(); render();
+  if (tg) loanDetail(tg); else loanPerson(pid, dir);
+  toast(plan.parts.length > 1 ? `Abono repartido en ${plan.parts.length} préstamos` : 'Abono registrado');
 }
 
 /* ================= Gastos compartidos: cobros ================= */

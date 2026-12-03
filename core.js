@@ -330,6 +330,29 @@
     return { payments: tmp.payments };
   }
 
+  // Orden en que se pagan las deudas de una persona: primero el préstamo más antiguo.
+  function loansOldestFirst(loans) {
+    return loans.slice().sort((a, b) => (a.startDate || '').localeCompare(b.startDate || '') || (a.createdAt || '').localeCompare(b.createdAt || ''));
+  }
+  // Abono a toda la deuda de una persona: se descuenta del préstamo más antiguo; lo que sobra pasa al siguiente.
+  // Devuelve { parts: [{ loanId, amount, interest, capital, balanceAfter }] } o { error }.
+  function distributePayment(loans, amount) {
+    if (!isMoney(amount) || amount <= 0) return { error: 'El valor debe ser mayor que cero.' };
+    const open = loansOldestFirst(loans).map(l => ({ l, bal: loanSummary(l, '0000-00-00').balance })).filter(x => x.bal > 0);
+    const total = sum(open.map(x => x.bal));
+    if (amount > total) return { error: 'El abono supera la deuda total (' + formatMoney(total) + ').' };
+    const parts = [];
+    let left = amount;
+    for (const { l, bal } of open) {
+      if (left <= 0) break;
+      const v = Math.min(left, bal), a = allocatePayment(l, v);
+      if (a.error) return a;
+      parts.push({ loanId: l.id, amount: v, interest: a.interest, capital: a.capital, balanceAfter: bal - v });
+      left -= v;
+    }
+    return { parts };
+  }
+
   /* ---------------- Presupuestos ---------------- */
   function budgetBase(b, ctx) {
     if (b.method === 'pctExpected') return mulDivRound(ctx.expectedIncome, b.value, 100);
@@ -1302,7 +1325,7 @@ function papelera(p) {
     setCurrency, CUR, CUR_SYMBOLS, todayISO, nowTime, addDays, diffDays, dow, daysInMonth, monthKey, addMonthsKey, monthDiff, addMonthsISO, monthLabel, MONTHS, iso, parts,
     easter, holidaysCO, holidayName, isBusinessDay, prevBusinessDay, nextBusinessDay, occurrences,
     attributeToPeople, txEffects, isActive, accountBalance, personalAmount, receivableParts, expenseInMonth, incomeInMonth, installmentStatus, installmentPlan, eaToMonthlyBp, monthlyBpToEa,
-    loanTotalInterest, loanSchedule, loanSummary, allocatePayment, reallocatePayments,
+    loanTotalInterest, loanSchedule, loanSummary, allocatePayment, reallocatePayments, loansOldestFirst, distributePayment,
     budgetBase, budgetStatus, budgetActive, budgetUntil, budgetDuration, txMatchesScope, goalSummary, wishPlan, wishMonthly,
     duplicateScore, parsePastedText, parseReceiptText, receiptLinesFromWords, mergeReceiptReads, parseAmountToken, matchMerchant, editDistance, csvSafe, toCSV, parseCSV, parseDateFlexible,
     encryptBackup, decryptBackup, hashPin, b64, unb64,

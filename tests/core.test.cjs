@@ -85,6 +85,18 @@ test('préstamo de 1.000.000 con interés simple y abono parcial', () => {
   assert.ok(late.daysLate > 0);
 });
 
+test('abono a la deuda total de una persona: primero el préstamo más antiguo', () => {
+  const viejo = { id: 'l1', startDate: '2026-09-01', principal: 300000, rateBp: 0, interestMode: 'none', termMonths: 1, installments: 1, firstDue: '2026-10-01', payments: [{ amount: 100000, interest: 0, capital: 100000 }] };
+  const nuevo = { id: 'l2', startDate: '2026-11-01', principal: 500000, rateBp: 200, interestMode: 'simple', termMonths: 1, installments: 1, firstDue: '2026-12-01', payments: [] };
+  const pagado = { id: 'l0', startDate: '2026-01-01', principal: 50000, rateBp: 0, interestMode: 'none', termMonths: 1, installments: 1, firstDue: '2026-02-01', payments: [{ amount: 50000 }] };
+  const r = C.distributePayment([nuevo, pagado, viejo], 350000);
+  assert.deepEqual(r.parts.map(p => [p.loanId, p.amount, p.interest, p.capital, p.balanceAfter]), [['l1', 200000, 0, 200000, 0], ['l2', 150000, 10000, 140000, 360000]]);
+  assert.equal(C.distributePayment([viejo], 150000).parts.length, 1); // una sola deuda: igual que un abono normal
+  assert.ok(C.distributePayment([viejo, nuevo], 710001).error); // supera 200.000 + 510.000
+  assert.equal(C.distributePayment([viejo, nuevo], 710000).parts.length, 2);
+  assert.ok(C.distributePayment([viejo], 0).error);
+});
+
 test('interés compuesto con redondeo mensual entero', () => {
   const loan = { principal: 1000000, rateBp: 100, interestMode: 'compound', termMonths: 2, installments: 1, firstDue: '2026-12-01', payments: [] };
   assert.equal(C.loanTotalInterest(loan), 20100);

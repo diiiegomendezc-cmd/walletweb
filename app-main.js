@@ -34,10 +34,10 @@ const ACT = {
   txConfirm: async el => { const t = txById(el.dataset.id);
     t.status = 'confirmed'; t.updatedAt = new Date().toISOString(); audit('transaction.confirmed', 'transaction', t.id, `Confirmado: ${txTitle(t)} ${C.formatMoney(t.amount)}`); save(); await closeSheet(true); render(); toast('Movimiento confirmado'); },
   txSave: () => txSave(),
-  dtype: el => { D.type = el.dataset.v; D.categoryId = ''; D.subcategoryId = ''; D.loanMode = false; D.loanId = ''; if (D.type !== 'expense') D.splitOn = false; rerenderTx(); },
+  dtype: el => { D.type = el.dataset.v; D.categoryId = ''; D.subcategoryId = ''; D.loanMode = false; D.loanId = ''; D.loanPid = ''; if (D.type !== 'expense') D.splitOn = false; rerenderTx(); },
   instInt: el => { D.instInt = el.dataset.v; rerenderTx(); if (D.instInt === 'yes') setTimeout(() => $('#instRate')?.focus(), 30); },
-  dset: el => { const k = el.dataset.k; D[k] = el.dataset.v; if (D.ocrFilled) delete D.ocrFilled[k]; if (k === 'type' && el.dataset.v !== 'income') { D.loanMode = false; D.loanId = ''; } if (k === 'accountId' && D.toAccountId === D.accountId) D.toAccountId = ''; rerenderTx(); },
-  dcat: el => { const v = el.dataset.v; D.loanMode = false; D.loanId = ''; D.categoryId = D.categoryId === v ? '' : v; D.subcategoryId = ''; const c = catById(D.categoryId); if (c?.defaultNature) D.nature = c.defaultNature; rerenderTx(); },
+  dset: el => { const k = el.dataset.k; D[k] = el.dataset.v; if (D.ocrFilled) delete D.ocrFilled[k]; if (k === 'type' && el.dataset.v !== 'income') { D.loanMode = false; D.loanId = ''; D.loanPid = ''; } if (k === 'accountId' && D.toAccountId === D.accountId) D.toAccountId = ''; rerenderTx(); },
+  dcat: el => { const v = el.dataset.v; D.loanMode = false; D.loanId = ''; D.loanPid = ''; D.categoryId = D.categoryId === v ? '' : v; D.subcategoryId = ''; const c = catById(D.categoryId); if (c?.defaultNature) D.nature = c.defaultNature; rerenderTx(); },
   dmore: () => { D.more = !D.more; rerenderTx(); },
   itemAdd: () => { D.items.push({ name: '', qty: '', unit: '' }); rerenderTx(); setTimeout(() => $(`[data-it="${D.items.length - 1}"][data-itk="name"]`)?.focus(), 30); },
   itemDel: el => { D.items.splice(Number(el.dataset.v), 1); if (!D.items.length) D.items.push({ name: '', qty: '', unit: '' }); if (D.ocrFilled) delete D.ocrFilled.items; rerenderTx(); },
@@ -139,8 +139,9 @@ const ACT = {
     l.statusOverride = v; audit('loan.status', 'loan', l.id, `Préstamo de ${personName(l.personId)}: ${v ? LOAN_LABEL[v] : 'reactivado'}`);
     save(); await closeSheet(true); render(); loanDetail(l.id);
   },
-  paymentForm: el => paymentForm(el.dataset.id),
-  paymentSave: el => paymentSave(el.dataset.id),
+  paymentForm: el => paymentForm(el.dataset.id, el.dataset.pid, el.dataset.dir),
+  paymentSave: el => paymentSave(el),
+  loanPersonIn: el => loanPersonIn(el.dataset.id, el.dataset.v),
   receivablePerson: el => receivablePerson(el.dataset.id),
   collectForm: el => collectForm(el.dataset.id, el.dataset.v),
   collectSave: async el => {
@@ -432,7 +433,7 @@ document.addEventListener('input', e => {
   if (t.dataset.rf && window.RF && t.type !== 'checkbox' && t.dataset.rerender === undefined) { window.RF[t.dataset.rf] = t.value; return; }
   if (t.dataset.cf && window.CF && t.type !== 'checkbox') { window.CF[t.dataset.cf] = t.value; return; }
   if (t.dataset.cfsub !== undefined && window.CF) { window.CF.subs[Number(t.dataset.cfsub)].name = t.value; return; }
-  if (t.dataset.live === 'payPrev') payPreview(t.dataset.id);
+  if (t.dataset.live === 'payPrev') payPreview(t.dataset.pid, t.dataset.dir);
   if (t.dataset.glass) {
     const k = t.dataset.glass, v = Number(t.value);
     S.settings.glass = Object.assign({}, GLASS_DEFAULT, S.settings.glass, { [k]: v });
@@ -732,6 +733,9 @@ function loadDemoData() {
   const loan2 = { id: uid(), direction: 'received', personId: laura.id, principal: 500000, rateBp: 0, interestMode: 'none', termMonths: 2, installments: 2, firstDue: C.addDays(t, 9), accountId: nequi.id, startDate: C.addDays(t, -21), note: '', payments: [], createdAt: new Date().toISOString(), statusOverride: null };
   S.loans.push(loan2);
   add({ type: 'loan_in', amount: 500000, accountId: nequi.id, personId: laura.id, loanId: loan2.id, date: loan2.startDate, source: 'loan' });
+  const loan3 = { id: uid(), direction: 'given', personId: camilo.id, principal: 300000, rateBp: 0, interestMode: 'none', termMonths: 1, installments: 1, firstDue: C.addDays(t, 16), accountId: nequi.id, startDate: C.addDays(t, -14), note: 'Mercado', payments: [], createdAt: new Date().toISOString(), statusOverride: null };
+  S.loans.push(loan3);
+  add({ type: 'loan_out', amount: 300000, accountId: nequi.id, personId: camilo.id, loanId: loan3.id, date: loan3.startDate, source: 'loan' });
   S.budgets.push({ id: uid(), name: 'Global', scope: 'global', ref: null, method: 'fixed', value: 2200000, period: 'month', archived: false },
     { id: uid(), name: 'Entretenimiento', scope: 'category', ref: cat('Entretenimiento'), method: 'fixed', value: 260000, period: 'month', archived: false },
     { id: uid(), name: 'Mercado', scope: 'subcategory', ref: pick('Mercado').subcategoryId, method: 'pctExpected', value: 6, period: 'month', archived: false });

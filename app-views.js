@@ -270,18 +270,19 @@ function vPrestamos() {
   const open = loans.filter(x => !['paid', 'forgiven', 'cancelled'].includes(x.s.status));
   const total = C.sum(open.map(x => x.s.balance));
   const rec = dir === 'given' ? allReceivables() : [];
-  const byPerson = {};
+  const byPerson = {}, byPerson2 = (S.settings.loanView || 'person') === 'person';
   for (const r of rec) (byPerson[r.personId] = byPerson[r.personId] || []).push(r);
   return `${seg('Dirección', [['given', 'Me deben'], ['received', 'Debo']], dir, 'loanTab')}
     ${dir === 'given' ? `<div style="margin-top:14px">${lendExpensesCard()}</div>` : ''}
     <section class="card hero" style="margin-top:14px"><div class="label">${dir === 'given' ? 'Pendiente por cobrar' : 'Pendiente por pagar'}</div><div class="big">${money(total + C.sum(rec.map(r => r.pending)))}</div>
       <div class="row"><span>Préstamos<b>${money(total)}</b></span>${dir === 'given' ? `<span>Gastos compartidos<b>${money(C.sum(rec.map(r => r.pending)))}</b></span>` : ''}<span>Vencidos<b>${open.filter(x => x.s.status === 'overdue').length}</b></span></div></section>
-    ${sectionH('Préstamos')}
-    ${loans.length ? `<div class="list">${loans.map(({ l, s }) => `<button class="row-item" data-act="loanDetail" data-id="${l.id}" style="flex-wrap:wrap">
-      <span class="ico">${ic('hand')}</span><span class="grow"><span class="t">${esc(personName(l.personId))}</span><span class="s">${s.next && s.balance ? 'Próxima: ' + esc(fdShort(s.next.due)) + (s.daysLate ? ` · ${s.daysLate} días de atraso` : '') : esc(l.note || '')}</span></span>
+    ${loans.length ? `<div class="section-h"><h2>${byPerson2 ? 'Por persona' : 'Préstamos'}</h2>${seg('Ver', [['person', 'Por persona'], ['loan', 'Por préstamo']], byPerson2 ? 'person' : 'loan', 'loanView')}</div>` : sectionH('Préstamos')}
+    ${loans.length && byPerson2 ? `<div class="card loans-home loans-people">${loanPeople(dir).map(loanPersonRow).join('')}</div><p class="hint">Toca a una persona para ver cada préstamo y abonar a uno o a toda su deuda.</p>` : ''}
+    ${loans.length && !byPerson2 ? `<div class="list">${loans.map(({ l, s }) => `<button class="row-item" data-act="loanDetail" data-id="${l.id}" style="flex-wrap:wrap">
+      <span class="ico">${ic('hand')}</span><span class="grow"><span class="t">${esc(personName(l.personId))}</span><span class="s">${esc(fdShort(l.startDate))}${s.next && s.balance ? ' · próxima ' + esc(fdShort(s.next.due)) + (s.daysLate ? ` · ${s.daysLate} días de atraso` : '') : (l.note ? ' · ' + esc(l.note) : '')}</span></span>
       <span class="r">${money(s.balance)}<br><span class="pill ${LOAN_PILL[s.status]}">${LOAN_LABEL[s.status]}</span></span>
-      <span style="flex-basis:100%;padding-left:52px">${progress(s.total ? s.paid / s.total * 100 : 0, s.status === 'overdue' ? 'over' : '')}</span></button>`).join('')}</div>`
-      : `<div class="card">${emptyState('hand', dir === 'given' ? 'Nadie te debe' : 'No tienes deudas registradas', 'Registra préstamos con o sin interés y sus abonos parciales.', '')}</div>`}
+      <span style="flex-basis:100%;padding-left:52px">${progress(s.total ? s.paid / s.total * 100 : 0, s.status === 'overdue' ? 'over' : '')}</span></button>`).join('')}</div>` : ''}
+    ${loans.length ? '' : `<div class="card">${emptyState('hand', dir === 'given' ? 'Nadie te debe' : 'No tienes deudas registradas', 'Registra préstamos con o sin interés y sus abonos parciales.', '')}</div>`}
     <button class="btn primary block" data-act="loanForm" data-v="${dir}">${ic('plus', 'sm')} ${dir === 'given' ? 'Registrar dinero prestado' : 'Registrar dinero que debo'}</button>
     ${dir === 'given' && rec.length ? `${sectionH('Por cobrar de gastos compartidos')}<div class="list">${Object.entries(byPerson).map(([pid, rs]) => `<button class="row-item" data-act="receivablePerson" data-id="${esc(pid)}"><span class="ico">${ic('user')}</span><span class="grow"><span class="t">${esc(personName(pid))}</span><span class="s">${rs.length} gasto(s) compartido(s)</span></span><span class="r">${money(C.sum(rs.map(r => r.pending)))}</span></button>`).join('')}</div>` : ''}`;
 }
