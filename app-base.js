@@ -1,7 +1,7 @@
 /* WalletWeb — base: estado, almacenamiento local, utilidades de interfaz, bloqueo. */
 'use strict';
 const C = window.WWCore;
-const APP_VERSION = '1.45.0';
+const APP_VERSION = '1.46.0';
 let OFFLINE_ST = null; // estado de lo guardado para usar sin conexión (lo informa sw.js)
 const IN_FRAME = (() => { try { return window.self !== window.top; } catch (e) { return true; } })();
 const $ = (s, el = document) => el.querySelector(s);

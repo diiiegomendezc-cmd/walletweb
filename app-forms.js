@@ -57,7 +57,7 @@ async function saveDraftReceipt(me) {
   if (me._scan?.src) { src = me._scanSrcFor === me._scan.src ? me._scanSrcBlob : await canvasToBlob(me._scan.src, 'image/jpeg', 0.9); me._scanSrcBlob = src; me._scanSrcFor = me._scan.src; }
   if (D !== me) return;
   await Store.set(draftRcptKey(), { at: Date.now(), blob: me.receiptBlob, meta: me.receiptMeta, thumb: me._thumbBlob || null, jpeg: me._scanJpeg || null, ocrJpeg: me._ocrJpeg || null, size: me._scanSize || null, words: me._pdfWords || null,
-    charH: me._scanCharH || 0, scan: me._scan ? { quad: me._scan.quad, curve: me._scan.curve, userCurve: !!me._scan.userCurve, manual: !!me._scan.manual } : null, src, ocrDone });
+    charH: me._scanCharH || 0, scan: me._scan ? { quad: me._scan.quad, curve: me._scan.curve, userCurve: !!me._scan.userCurve, manual: me._scan.manual === 'free' ? 'free' : !!me._scan.manual } : null, src, ocrDone });
   Store.del(draftSrcKey()); // ya quedó en la factura
 }
 function clearDraftReceipt() { clearTimeout(draftRcptTimer); draftRcptSig = null; Store.del(draftRcptKey()); Store.del(draftSrcKey()); }

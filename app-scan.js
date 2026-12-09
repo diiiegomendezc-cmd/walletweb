@@ -1567,16 +1567,18 @@ async function scanShot(quad) {
 // Pantalla para ajustar el recorte: esquinas (círculos grandes) y curvatura de cada borde (círculos pequeños del medio)
 function scanEditor(canvas, quad, curve, userCurve, manual) {
   SC.src = canvas; SC.big = false; SC.pv = null;
-  SC.det = null; SC.autoQuad = null; SC.autoInit = null; SC.manual = !!manual;
+  SC.det = null; SC.autoQuad = null; SC.autoInit = null; SC.manual = !!manual; SC.free = manual === 'free'; SC.srcJpeg = null;
   if (!curve && !manual) { const a = scanAutoDetect(canvas); if (a.quad) { quad = a.quad; curve = a.curve; SC.det = a.det; SC.autoQuad = a.quad.map(p => p.slice()); } } // detección fina sobre la foto tomada
   SC.quad = (quad || scanFullQuad(canvas.width, canvas.height)).map(p => p.slice());
   SC.curve = curve ? JSON.parse(JSON.stringify(curve)) : curveZero(); SC.userCurve = !!userCurve;
   if (!manual) SC.autoInit = { quad: SC.quad.map(p => p.slice()), curve: JSON.parse(JSON.stringify(SC.curve)) };
-  if (SC.manual) scanSetRect(quad ? sQuadBox(SC.quad) : scanStartRect());
+  if (SC.manual && !SC.free) scanSetRect(quad ? sQuadBox(SC.quad) : scanStartRect());
+  else if (SC.free && !quad) scanSetRect(scanStartRect());
   if (typeof saveDraftSrc === 'function' && typeof useScan === 'function' && SC.onDone === useScan) saveDraftSrc(canvas, SC.manual);
-  SC.el.innerHTML = `<div class="sc-top"><button class="sc-btn" data-sc="retake" aria-label="Repetir">${ic('left')}</button><div class="sc-title">Ajusta el recorte</div><button class="sc-btn" data-sc="rotate" aria-label="Rotar">${ic('repeat')}</button></div>
+  SC.el.innerHTML = `<div class="sc-top"><button class="sc-btn" data-sc="retake" aria-label="Repetir">${ic('left')}</button><div class="sc-title">Ajusta el recorte</div><div class="sc-top-r"><button class="sc-btn" data-sc="savePhoto" aria-label="Guardar la foto en Fotos">${ic('download')}</button><button class="sc-btn" data-sc="rotate" aria-label="Rotar">${ic('repeat')}</button></div></div>
     <div class="sc-stage"><canvas class="sc-edit" aria-label="Foto con el recorte. Arrastra las esquinas para ajustarlo."></canvas></div>
     <div class="sc-hint"></div>
+    <div class="sc-shape" role="group" aria-label="Forma del recorte a mano">${[['rect', 'Rectángulo'], ['free', 'Libre']].map(([v, l]) => `<button type="button" data-sc="shape" data-v="${v}">${l}</button>`).join('')}</div>
     <div class="sc-looks" role="group" aria-label="Acabado">${SCAN_MODES.map(([v, l]) => `<button type="button" class="sc-look" data-sc="mode" data-v="${v}" aria-pressed="${SC.mode === v}"><span class="sc-look-img"><canvas aria-hidden="true"></canvas><i class="sc-look-zoom" aria-hidden="true">${ic('zoom', 'sm')}</i></span><span class="sc-look-l">${l}</span></button>`).join('')}</div>
     <div class="sc-bar2"><button type="button" class="sc-btn sc-manual" data-sc="manual"></button><button class="btn primary sc-done" data-sc="done">${ic('check', 'sm')} Usar</button></div>`;
   const ec = $('.sc-edit', SC.el);
@@ -1586,16 +1588,22 @@ function scanEditor(canvas, quad, curve, userCurve, manual) {
     const [px, py] = pos(e), t = SC.view; if (!t) return;
     let best = -1, bd = 34;
     scanHandles().forEach((hd, i) => { const dd = Math.hypot(t.ox + hd.x * t.k - px, t.oy + hd.y * t.k - py) - (i < 4 ? 6 : 0); if (dd < bd) { bd = dd; best = i; } });
-    if (best < 0 && SC.manual) { // rectángulo manual: tocar adentro y arrastrar lo mueve entero
+    if (best < 0 && SC.manual) { // recorte a mano: tocar adentro y arrastrar lo mueve entero
       const sx = (px - t.ox) / t.k, sy = (py - t.oy) / t.k, r = SC.rect;
-      if (sx > r.x0 && sx < r.x1 && sy > r.y0 && sy < r.y1) { best = 8; SC.moveFrom = { sx, sy, r: { ...r } }; }
+      if (SC.free ? sInPoly(curveOutline(SC.quad, SC.curve, 24), sx, sy) : sx > r.x0 && sx < r.x1 && sy > r.y0 && sy < r.y1) { best = 8; SC.moveFrom = { sx, sy, r: r && { ...r }, q: SC.quad.map(p => p.slice()) }; }
     }
-    if (best >= 0) { SC.drag = best; SC.dragH = best < 8 ? scanHandles()[best] : null; if (best >= 4 && !SC.manual) SC.userCurve = true; SC.base = JSON.parse(JSON.stringify(SC.curve)); ec.setPointerCapture(e.pointerId); e.preventDefault(); }
+    if (best >= 0) { SC.drag = best; SC.dragH = best < 8 ? scanHandles()[best] : null; if (best >= 4 && best < 8 && (!SC.manual || SC.free)) SC.userCurve = true; SC.base = JSON.parse(JSON.stringify(SC.curve)); ec.setPointerCapture(e.pointerId); e.preventDefault(); }
   });
   ec.addEventListener('pointermove', e => {
     if (SC.drag < 0) return; const [px, py] = pos(e), t = SC.view;
     const sx = Math.max(0, Math.min(SC.src.width, (px - t.ox) / t.k)), sy = Math.max(0, Math.min(SC.src.height, (py - t.oy) / t.k));
-    if (SC.manual) scanRectDrag(SC.drag, sx, sy, (px - t.ox) / t.k, (py - t.oy) / t.k);
+    if (SC.manual && !SC.free) scanRectDrag(SC.drag, sx, sy, (px - t.ox) / t.k, (py - t.oy) / t.k);
+    else if (SC.drag === 8) { // forma libre: mover todo sin salirse de la foto
+      const f = SC.moveFrom, xs = f.q.map(p => p[0]), ys = f.q.map(p => p[1]);
+      const dx = Math.max(-Math.min(...xs), Math.min(SC.src.width - Math.max(...xs), (px - t.ox) / t.k - f.sx));
+      const dy = Math.max(-Math.min(...ys), Math.min(SC.src.height - Math.max(...ys), (py - t.oy) / t.k - f.sy));
+      SC.quad = f.q.map(([x, y]) => [x + dx, y + dy]);
+    }
     else if (SC.drag < 4) SC.quad[SC.drag] = [sx, sy];
     else {
       // punto de borde: deforma solo su tramo (campana que llega a cero en los puntos vecinos)
@@ -1611,6 +1619,7 @@ function scanEditor(canvas, quad, curve, userCurve, manual) {
   ec.addEventListener('pointerup', up); ec.addEventListener('pointercancel', up);
   scanEditorUI();
   requestAnimationFrame(() => { drawEditor(); scanPreviewSoon(60); });
+  scanSrcJpegSoon();
 }
 /* Vista previa de los acabados (abajo del recorte): una copia pequeña del recorte (~900 px) con cada acabado. Se calcula
    al abrir y cada vez que se suelta una esquina, en pasos cortos para no trabar la pantalla; si el recorte cambia a mitad
@@ -1618,11 +1627,11 @@ function scanEditor(canvas, quad, curve, userCurve, manual) {
 function scanPreviewSoon(delay) { clearTimeout(SC.pvTimer); SC.pvJob = (SC.pvJob || 0) + 1; SC.pvTimer = setTimeout(scanPreview, delay == null ? 180 : delay); }
 async function scanPreview() {
   if (!SC.el || !SC.src || !$('.sc-looks', SC.el)) return;
-  const job = SC.pvJob, src = SC.src, key = JSON.stringify([src.width, src.height, SC.quad, SC.manual ? 0 : SC.curve]);
+  const job = SC.pvJob, src = SC.src, key = JSON.stringify([src.width, src.height, SC.quad, SC.manual && !SC.free ? 0 : SC.curve]);
   const step = () => new Promise(r => setTimeout(r, 0)), live = () => SC.el && SC.src === src && SC.pvJob === job;
   if (SC.pv && SC.pv.key === key && SC.pv.src === src) { scanPaintLooks(); return; }
   $$('.sc-look', SC.el).forEach(x => x.classList.add('busy'));
-  let base = scanWarp(src, SC.quad, 900, SC.manual ? curveZero() : SC.curve);
+  let base = scanWarp(src, SC.quad, 900, SC.manual && !SC.free ? curveZero() : SC.curve);
   if (!live()) return;
   if (!SC.manual) { await step(); if (!live()) return; try { base = scanDeskew(base).canvas; } catch (e) { /* sin enderezar */ } }
   SC.pv = { key, src, base, looks: {} };
@@ -1646,14 +1655,17 @@ function scanPaintLooks() {
   });
 }
 function scanBig(on) { SC.big = !!on; if (SC.big && !SC.pv) scanPreviewSoon(0); scanEditorUI(); drawEditor(); }
-/* Recorte manual en rectángulo (capturas de pantalla, o cuando la detección automática se equivoca): el recorte es un
-   rectángulo recto que se ajusta con las esquinas, los lados o arrastrándolo; la imagen se recorta tal cual, sin
-   enderezar renglones ni quitar dedos. */
+/* Recorte a mano (capturas de pantalla, o cuando la detección automática se equivoca), en dos formas:
+   - Rectángulo: recto, se ajusta con las esquinas, los lados o arrastrándolo.
+   - Libre: cada esquina por separado (corrige la perspectiva) y puntos en los bordes para curvarlos, como el automático.
+   En las dos se arrastra desde adentro para moverlo, y la imagen se recorta tal cual: sin enderezar renglones ni quitar dedos. */
 function scanEditorUI() {
   const h = $('.sc-hint', SC.el), b = $('.sc-manual', SC.el); if (!h || !b) return;
-  h.textContent = SC.big ? 'Así quedará. Toca la imagen para volver al recorte.' : SC.manual ? 'Arrastra las esquinas o los lados del rectángulo. Toca adentro y arrastra para moverlo.' : 'Círculos grandes: esquinas. Puntos pequeños: arrástralos para seguir la forma del papel.';
+  h.textContent = SC.big ? 'Así quedará. Toca la imagen para volver al recorte.' : SC.free ? 'Mueve cada esquina por separado; los puntos pequeños curvan los bordes. Toca adentro y arrastra para moverlo.' : SC.manual ? 'Arrastra las esquinas o los lados del rectángulo. Toca adentro y arrastra para moverlo.' : 'Círculos grandes: esquinas. Puntos pequeños: arrástralos para seguir la forma del papel.';
   b.setAttribute('aria-pressed', String(SC.manual));
-  b.setAttribute('aria-label', SC.manual ? 'Volver al recorte automático' : 'Ajustar a mano con un rectángulo');
+  b.setAttribute('aria-label', SC.manual ? 'Volver al recorte automático' : 'Ajustar el recorte a mano');
+  const sh = $('.sc-shape', SC.el);
+  if (sh) { sh.hidden = !SC.manual || SC.big; $$('button', sh).forEach(x => x.setAttribute('aria-pressed', String(x.dataset.v === (SC.free ? 'free' : 'rect')))); }
   b.innerHTML = SC.manual ? `${ic('repeat', 'sm')} Automático` : `${ic('edit', 'sm')} A mano`;
   const t = $('.sc-title', SC.el); if (t) t.textContent = SC.big ? 'Vista previa' : 'Ajusta el recorte';
   $$('.sc-look', SC.el).forEach(x => { const on = x.dataset.v === SC.mode, l = $('.sc-look-l', x).textContent; x.setAttribute('aria-pressed', String(on)); x.setAttribute('aria-label', l + (on ? (SC.big ? ', en grande' : ', toca otra vez para verla en grande') : '')); });
@@ -1684,12 +1696,47 @@ function scanToggleManual() {
     SC.manual = false;
     if (!SC.autoInit) { const a = scanAutoDetect(SC.src); SC.det = a.det; SC.autoQuad = a.quad ? a.quad.map(p => p.slice()) : null; SC.autoInit = { quad: (a.quad || scanFullQuad(SC.src.width, SC.src.height)).map(p => p.slice()), curve: a.curve || curveZero() }; }
     SC.quad = SC.autoInit.quad.map(p => p.slice()); SC.curve = JSON.parse(JSON.stringify(SC.autoInit.curve)); SC.userCurve = false;
-  } else { SC.manual = true; scanSetRect(scanStartRect()); }
+  } else { // a mano: con la forma que se usó la última vez (la libre arranca desde el recorte que había)
+    SC.manual = true; SC.free = S.settings.scanShape === 'free';
+    if (!SC.free) scanSetRect(scanStartRect());
+  }
   scanEditorUI(); drawEditor(); scanPreviewSoon();
+}
+function scanSetShape(v) {
+  const free = v === 'free'; if (!SC.manual || free === !!SC.free) return;
+  SC.free = free; S.settings.scanShape = free ? 'free' : 'rect'; save();
+  if (!free) scanSetRect(sQuadBox(curveOutline(SC.quad, SC.curve, 24))); else { SC.curve = curveZero(); SC.userCurve = false; }
+  scanEditorUI(); drawEditor(); scanPreviewSoon();
+}
+function sInPoly(P, x, y) {
+  let inside = false;
+  for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const [xi, yi] = P[i], [xj, yj] = P[j]; if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside; }
+  return inside;
+}
+/* Guardar en Fotos: en el iPhone la única forma es la hoja de Compartir ("Guardar imagen"). Esa hoja tiene que abrirse en
+   el mismo toque, así que el JPEG se prepara antes (al abrir el editor y después de rotar). */
+function scanSrcJpegSoon() {
+  const src = SC.src; SC.srcJpeg = null;
+  setTimeout(async () => { if (SC.src !== src) return; const b = await canvasToBlob(src, 'image/jpeg', 0.92); if (SC.src === src) SC.srcJpeg = b; }, 700);
+}
+function photoName(prefix) { const d = new Date(), z = n => String(n).padStart(2, '0'); return `${prefix}_${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}.jpg`; }
+async function savePhotoToGallery(blob, name) {
+  const file = new File([blob], name, { type: 'image/jpeg' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; }
+    catch (e) { if (e?.name === 'AbortError') return; if (e?.name === 'NotAllowedError') { toast('Toca otra vez para guardarla.'); return; } }
+  }
+  const u = URL.createObjectURL(blob), a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 4000); toast('Foto descargada');
+}
+async function scanSavePhoto() {
+  if (!SC.src) return;
+  if (!SC.srcJpeg) { toast('Preparando la foto…'); SC.srcJpeg = await canvasToBlob(SC.src, 'image/jpeg', 0.92); }
+  savePhotoToGallery(SC.srcJpeg, photoName('Foto'));
 }
 // Puntos de control: 0–3 esquinas; después varios puntos por borde (más en los bordes largos) para dar formas irregulares
 function scanHandles() {
-  if (SC.manual) { const r = SC.rect, mx = (r.x0 + r.x1) / 2, my = (r.y0 + r.y1) / 2;
+  if (SC.manual && !SC.free) { const r = SC.rect, mx = (r.x0 + r.x1) / 2, my = (r.y0 + r.y1) / 2;
     return [...SC.quad.map(([x, y]) => ({ x, y, corner: true })), { x: mx, y: r.y0 }, { x: r.x1, y: my }, { x: mx, y: r.y1 }, { x: r.x0, y: my }]; }
   const H = sHomography(UNIT, SC.quad), k = SC.view ? SC.view.k : 1, out = SC.quad.map(([x, y]) => ({ x, y, corner: true }));
   const len = (a, b) => Math.hypot(SC.quad[a][0] - SC.quad[b][0], SC.quad[a][1] - SC.quad[b][1]) * k;
@@ -1756,8 +1803,8 @@ function sWarpMask(mask, quad, curve, W, H) {
 function scanProcess(src, quad, curve, userCurve, mode, det, manual) {
   quad = quad || scanFullQuad(src.width, src.height); curve = curve || curveZero();
   const side = scanTargetSide(src, quad);
-  if (manual) { // rectángulo manual: recorte tal cual (una captura de pantalla ya está derecha)
-    const crop = scanWarp(src, quad, side, curveZero()), res = scanClean(crop, 'clean');
+  if (manual) { // recorte a mano (rectángulo o forma libre): tal cual, sin enderezar renglones (una captura ya está derecha)
+    const crop = scanWarp(src, quad, side, manual === 'free' ? curve : curveZero()), res = scanClean(crop, 'clean');
     res.flatSrc = crop; res.flatMode = 'clean';
     if (scanModeOf(mode) !== 'clean') res.view = scanLook(crop, scanModeOf(mode));
     return res;
@@ -2121,8 +2168,9 @@ async function scanFinish() {
   await new Promise(r => setTimeout(r, 30));
   try {
     const moved = !SC.autoQuad || SC.quad.some((p, i) => Math.hypot(p[0] - SC.autoQuad[i][0], p[1] - SC.autoQuad[i][1]) > 2);
-    const res = scanProcess(SC.src, SC.quad, SC.curve, SC.userCurve, SC.mode, moved || SC.userCurve || SC.manual ? null : SC.det, SC.manual);
-    const done = SC.onDone, src = SC.src, quad = SC.quad.map(p => p.slice()), curve = JSON.parse(JSON.stringify(SC.curve)), mode = SC.mode, userCurve = SC.userCurve, manual = !!SC.manual;
+    const manual = SC.manual ? (SC.free ? 'free' : true) : false;
+    const res = scanProcess(SC.src, SC.quad, SC.curve, SC.userCurve, SC.mode, moved || SC.userCurve || SC.manual ? null : SC.det, manual);
+    const done = SC.onDone, src = SC.src, quad = SC.quad.map(p => p.slice()), curve = JSON.parse(JSON.stringify(SC.curve)), mode = SC.mode, userCurve = SC.userCurve;
     closeScanner();
     if (done) await done({ canvas: res.view || res.canvas, ocrCanvas: res.canvas, src, quad, curve, userCurve, manual, mode, fingers: res.fingers, charH: res.charH, flatSrc: res.flatSrc, flatMode: res.flatMode });
   } catch (e) { toast('No se pudo procesar la foto. Intenta de nuevo.'); if (btn) { btn.disabled = false; btn.innerHTML = 'Usar'; } }
@@ -2135,8 +2183,10 @@ document.addEventListener('click', e => {
   if (a === 'shot') scanShot(SC.last);
   if (a === 'paste' && typeof receiptPaste === 'function') receiptPaste();
   if (a === 'retake') { const cb = SC.onDone; openScanner(cb); if (typeof dropDraftSrc === 'function') dropDraftSrc(); }
-  if (a === 'rotate') { SC.det = null; SC.autoQuad = null; SC.autoInit = null; const r = scanRotate(SC.src, SC.quad, SC.curve); SC.src = r.canvas; SC.quad = r.quad; SC.curve = r.curve; if (SC.manual) scanSetRect(sQuadBox(SC.quad)); drawEditor(); scanPreviewSoon(); }
+  if (a === 'rotate') { SC.det = null; SC.autoQuad = null; SC.autoInit = null; const r = scanRotate(SC.src, SC.quad, SC.curve); SC.src = r.canvas; SC.quad = r.quad; SC.curve = r.curve; if (SC.manual && !SC.free) scanSetRect(sQuadBox(SC.quad)); drawEditor(); scanPreviewSoon(); scanSrcJpegSoon(); }
   if (a === 'manual') scanToggleManual();
+  if (a === 'shape') scanSetShape(b.dataset.v);
+  if (a === 'savePhoto') scanSavePhoto();
   if (a === 'mode') {
     const v = scanModeOf(b.dataset.v);
     if (v === SC.mode) scanBig(!SC.big); // tocar otra vez el acabado elegido: verlo en grande (o volver al recorte)
@@ -2191,7 +2241,7 @@ function openViewer(opts) {
   const canShare = !!(opts.pdf && navigator.canShare && navigator.canShare({ files: [new File([opts.pdf], opts.name || 'Factura.pdf', { type: 'application/pdf' })] }));
   el.innerHTML = `<div class="sc-top"><button class="sc-btn" data-vw="close" aria-label="Cerrar">${ic('x')}</button>
       <div class="vw-title"><div class="sc-title">${esc(opts.name || 'Factura')}</div>${opts.sub ? `<div class="vw-sub">${esc(opts.sub)}</div>` : ''}</div>
-      <button class="sc-btn" data-vw="zoom" aria-label="Acercar">${ic('zoom')}</button></div>
+      <div class="sc-top-r">${opts.image ? `<button class="sc-btn" data-vw="savePhoto" aria-label="Guardar la imagen en Fotos">${ic('download')}</button>` : ''}<button class="sc-btn" data-vw="zoom" aria-label="Acercar">${ic('zoom')}</button></div></div>
     <div class="vw-stage">${opts.image ? `<img class="vw-img" alt="Factura escaneada" draggable="false" src="${url(opts.image)}">` : `<div class="vw-empty">${ic('doc')}<p>Este PDF no trae una imagen que se pueda mostrar aquí.</p></div>`}</div>
     <div class="sc-hint">${opts.image ? 'Pellizca o toca dos veces para acercar.' : ''}</div>
     <div class="sc-bar2">${opts.canAdjust ? `<button class="sc-btn" data-vw="adjust" style="flex:1">${ic('edit', 'sm')} Ajustar</button>` : ''}
@@ -2229,6 +2279,7 @@ document.addEventListener('click', async e => {
   if (a === 'close') closeViewer();
   else if (a === 'zoom') { const st = $('.vw-stage', VW.el).getBoundingClientRect(); vwZoomAt(VW.s > 1.05 ? 1 : 2.5, st.left + st.width / 2, st.top + st.height / 3, true); }
   else if (a === 'adjust') { closeViewer(); if (D?._scan) openScanner(useScan, { canvas: D._scan.src, quad: D._scan.quad, curve: D._scan.curve, userCurve: D._scan.userCurve, manual: D._scan.manual }); }
+  else if (a === 'savePhoto') { const o = VW.opts; if (o.image) savePhotoToGallery(o.image.type === 'image/jpeg' ? o.image : await canvasToBlob(await imageFileToCanvas(o.image, 6000), 'image/jpeg', 0.92), (o.name || 'Factura').replace(/\.pdf$/i, '') + '.jpg'); }
   else if (a === 'share') {
     const o = VW.opts; try { await navigator.share({ files: [new File([o.pdf], o.name || 'Factura.pdf', { type: 'application/pdf' })], title: o.name || 'Factura' }); } catch (err) { if (err?.name !== 'AbortError') toast('No se pudo compartir.'); }
   }

@@ -884,3 +884,10 @@ body.privacy .mb-tot { filter: blur(6px); }
 .loan-split > span > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .loan-split i { grid-column: 1 / -1; font-style: normal; font-size: 12px; color: var(--ink-3); }
 .lh-fix.loan-also { margin: 0 0 12px; }
+
+/* Escáner: forma del recorte a mano y Guardar en Fotos (v1.46) */
+.sc-top-r { display: flex; gap: 8px; }
+.sc-shape { display: flex; gap: 2px; margin: 6px auto 0; padding: 3px; width: max-content; border-radius: 12px; background: rgba(255, 255, 255, .12); border: 1px solid rgba(255, 255, 255, .2); }
+.sc-shape[hidden] { display: none; }
+.sc-shape button { border: 0; background: transparent; color: rgba(255, 255, 255, .75); font-weight: 600; font-size: 13px; padding: 6px 14px; min-height: 32px; border-radius: 9px; }
+.sc-shape button[aria-pressed="true"] { background: #fff; color: #000; }
